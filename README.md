@@ -47,7 +47,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **264 passed / 0 failed** across 30 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **265 passed / 0 failed** across 30 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -55,7 +55,7 @@ prove the moving parts against the original implementation and against each othe
 | --- | --- | --- |
 | Interop | `node --experimental-strip-types tools/interop-harness.mjs` | handshake, envelopes, replay and reconnect against the original `secure-transport.js` |
 | End-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | Rust relay + real sockets + real `codex app-server` + bridge + phone role |
-| Rust | `cargo test` in `relay-server/` and `ext/remodex-native/` | relay wire protocol (20 tests) and wire core incl. a real-TLS idle-read test (9 tests) |
+| Rust | `cargo test` in `relay-server/` and `ext/remodex-native/` | relay wire protocol (20 tests) and wire core incl. real-TLS idle-read and round-trip tests (10 tests) |
 
 ## Coverage of the original project
 
@@ -93,9 +93,9 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 264 passed / 0 failed, 30 files (repeated clean runs) |
+| nsh test suite | `nsh test` | 265 passed / 0 failed, 30 files (repeated clean runs) |
 | nsh bundle | `nsh build` | 440 KB JS + 1.2 MB bytecode |
-| Rust wire core | `cargo test` in `ext/remodex-native` | 9 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) |
+| Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Byte-level interop with the shipping bridge | `node --experimental-strip-types tools/interop-harness.mjs` | passed |
 | Live end-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | passed: Rust relay + real `codex app-server` + nsh bridge + phone, a **phone-driven shell** over the relay, trusted resolve, **bridge restart from the saved trusted map** |

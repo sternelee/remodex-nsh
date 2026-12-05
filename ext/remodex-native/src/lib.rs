@@ -761,5 +761,70 @@ pub mod net {
             assert!(idle.is_none(), "an idle TLS socket must report no message");
             assert!(idle_ms < 2000, "the idle poll must not block, took {idle_ms} ms");
         }
+
+        /// The production `Socket` must carry application frames over wss in both
+        /// directions: the relay's first frame, then an echo of what the bridge sent.
+        #[test]
+        fn wss_socket_sends_and_receives_after_the_handshake() {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let certified = generate_simple_self_signed(vec!["localhost".to_string()]).expect("test certificate");
+            let cert_der = CertificateDer::from(certified.cert.der().to_vec());
+            let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test relay");
+            let port = listener.local_addr().expect("test relay address").port();
+            let server_config = ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der.clone()], key_der)
+                .expect("server config");
+
+            std::thread::spawn(move || {
+                let Ok((tcp, _)) = listener.accept() else { return };
+                let Ok(connection) = rustls::ServerConnection::new(Arc::new(server_config)) else { return };
+                let Ok(mut websocket) = tungstenite::accept(rustls::StreamOwned::new(connection, tcp)) else { return };
+                let _ = websocket.send(Message::Text("serverHello".into()));
+                let _ = websocket.flush();
+                while let Ok(message) = websocket.read() {
+                    match message {
+                        Message::Text(text) => {
+                            if websocket.send(Message::Text(format!("echo:{text}"))).is_err() {
+                                return;
+                            }
+                            let _ = websocket.flush();
+                        }
+                        Message::Close(_) => return,
+                        _ => {}
+                    }
+                }
+            });
+
+            let mut roots = RootCertStore::empty();
+            roots.add(cert_der).expect("trust the test certificate");
+            let client_config = ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let socket = Socket::new();
+                let connected = socket.connect_for_test(
+                    format!("wss://localhost:{port}"),
+                    vec![],
+                    Connector::Rustls(Arc::new(client_config)),
+                );
+                let hello = if connected { socket.poll(3000.0) } else { None };
+                let sent = socket.send("ping".to_string());
+                let echo = if sent { socket.poll(3000.0) } else { None };
+                let _ = sender.send((connected, hello, sent, echo));
+            });
+
+            let (connected, hello, sent, echo) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a wss round trip must complete");
+            assert!(connected, "the wss handshake should succeed against the test relay");
+            assert_eq!(hello.as_deref(), Some("serverHello"));
+            assert!(sent, "send must write through the TLS stream");
+            assert_eq!(echo.as_deref(), Some("echo:ping"));
+        }
     }
 }
