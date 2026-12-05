@@ -161,6 +161,8 @@ code means "someone else owns this session". Send calls made while offline queue
 | git | `status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `branchesWithStatus`, `checkout`, `createBranch`, `remoteUrl`, `log`, `stash`, `stashPop`, `resetToRemote`, `generateCommitMessage`, `generatePullRequestDraft`, `createPullRequest`, `runStackedAction` (+ `git/stackedAction/progress` notifications) |
 | worktrees | `createWorktree`, `createManagedWorktree`, `listManagedWorktrees`, `removeWorktree`, `removeWorktreeSafely` (managed root `${homeDir}/.remodex/worktrees`, branch deletion never drops unmerged commits) |
 | workspace | `workspace/readFile`, `workspace/readImage` |
+| checkpoints | `workspace/checkpointCapture`, `checkpointCopy`, `checkpointDiff`, `checkpointRestorePreview`, `checkpointRestoreApply` (hidden `refs/remodex/checkpoints/**` commits; capture uses `git stash create` so the index and worktree are untouched, untracked files are snapshotted under `${dataDir}/checkpoints`, restore takes a `restore-backup` checkpoint first) |
+| revert | `workspace/revertPatchPreview`, `revertPatchApply`, `revertPatchBatchPreview`, `revertPatchBatchApply` (refuses binary/rename/mode-only patches and staged targets; reverse `git apply --3way` with a plain fallback; batch previews run in a sandbox repo and apply restores a file backup if a step fails) |
 | project | `project/quickLocations`, `projectlessRoots`, `listDirectory`, `searchDirectories`, `validatePath`, `createDirectory` |
 | context | `thread/contextWindow/read` (token usage from `~/.codex/sessions/**/*.jsonl`) |
 

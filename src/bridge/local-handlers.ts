@@ -6,10 +6,17 @@ import { buildErrorResponse, isRecord, normalizeNonEmptyString } from "./router"
 import type { GitOperations } from "./git";
 import { GIT_LOCAL_METHODS } from "./git";
 import type { WorkspaceOperations } from "./workspace";
-import { WORKSPACE_READ_METHODS } from "./workspace";
+import {
+  WORKSPACE_CHECKPOINT_METHODS,
+  WORKSPACE_READ_METHODS,
+  WORKSPACE_REVERT_METHODS,
+} from "./workspace";
+import type { CheckpointOperations } from "./checkpoints";
+import type { RevertOperations } from "./revert";
 import type { ProjectOperations } from "./project";
 import { PROJECT_LOCAL_METHODS } from "./project";
 import type { ContextUsageResult } from "./rollout";
+import type { JsonValue } from "../core/json";
 
 export interface LocalHandlerError {
   errorCode?: string;
@@ -130,16 +137,61 @@ export function createGitHandler(git: GitOperations): BridgeHandler {
   };
 }
 
-export function createWorkspaceHandler(workspace: WorkspaceOperations): BridgeHandler {
-  const methods = new Set<string>(WORKSPACE_READ_METHODS as readonly string[]);
+export interface WorkspaceHandlerExtras {
+  checkpoints?: CheckpointOperations;
+  revert?: RevertOperations;
+  /** Resolves the canonical repo root for checkpoint and revert mutations. */
+  resolveRepoRoot?: (cwd: string) => Promise<string>;
+}
+
+export function createWorkspaceHandler(
+  workspace: WorkspaceOperations,
+  extras: WorkspaceHandlerExtras = {},
+): BridgeHandler {
+  const readMethods = new Set<string>(WORKSPACE_READ_METHODS as readonly string[]);
+  const checkpointMethods = new Set<string>(WORKSPACE_CHECKPOINT_METHODS as readonly string[]);
+  const revertMethods = new Set<string>(WORKSPACE_REVERT_METHODS as readonly string[]);
   return (request, context) => {
-    if (!request.method || !methods.has(request.method)) return false;
+    const method = request.method;
+    if (!method) return false;
+    const isRead = readMethods.has(method);
+    const isCheckpoint = checkpointMethods.has(method) && extras.checkpoints;
+    const isRevert = revertMethods.has(method) && extras.revert;
+    if (!isRead && !isCheckpoint && !isRevert) return false;
     if (request.id === undefined) return true;
     const params = isRecord(request.params) ? request.params : {};
-    const work = request.method === "workspace/readImage"
-      ? workspace.readImage(params)
-      : workspace.readFile(params);
-    respond(request, context, work, "workspace_error");
+
+    if (isRead) {
+      const work = method === "workspace/readImage"
+        ? workspace.readImage(params)
+        : workspace.readFile(params);
+      respond(request, context, work, "workspace_error");
+      return true;
+    }
+
+    const resolveRepoRoot = extras.resolveRepoRoot;
+    const jsonParams = params as Record<string, JsonValue>;
+    const work = (async () => {
+      const cwd = typeof params.cwd === "string" && params.cwd.trim() ? params.cwd.trim() : "";
+      if (!cwd) {
+        throw { errorCode: "missing_working_directory", userMessage: "Workspace actions require a bound local working directory." };
+      }
+      const repoRoot = resolveRepoRoot ? await resolveRepoRoot(cwd) : cwd;
+      if (isCheckpoint && extras.checkpoints) {
+        const checkpoints = extras.checkpoints;
+        if (method === "workspace/checkpointCapture") return await checkpoints.capture(repoRoot, jsonParams);
+        if (method === "workspace/checkpointCopy") return await checkpoints.copy(repoRoot, jsonParams);
+        if (method === "workspace/checkpointDiff") return await checkpoints.diff(repoRoot, jsonParams);
+        if (method === "workspace/checkpointRestorePreview") return await checkpoints.restorePreview(repoRoot, jsonParams);
+        return await checkpoints.restoreApply(repoRoot, jsonParams);
+      }
+      const revert = extras.revert as RevertOperations;
+      if (method === "workspace/revertPatchPreview") return await revert.revertPatchPreview(repoRoot, jsonParams);
+      if (method === "workspace/revertPatchApply") return await revert.revertPatchApply(repoRoot, jsonParams);
+      if (method === "workspace/revertPatchBatchPreview") return await revert.revertPatchBatchPreview(repoRoot, jsonParams);
+      return await revert.revertPatchBatchApply(repoRoot, jsonParams);
+    })();
+    respond(request, context, work, isCheckpoint ? "checkpoint_error" : "revert_error");
     return true;
   };
 }

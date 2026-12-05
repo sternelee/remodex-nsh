@@ -354,3 +354,19 @@ export function createWorkspaceOperations(options: WorkspaceOptions): WorkspaceO
 }
 
 export const WORKSPACE_READ_METHODS = ["workspace/readFile", "workspace/readImage"] as const;
+
+/** Checkpoint and revert methods need the repo root, not a bound working directory. */
+export const WORKSPACE_CHECKPOINT_METHODS = [
+  "workspace/checkpointCapture",
+  "workspace/checkpointCopy",
+  "workspace/checkpointDiff",
+  "workspace/checkpointRestorePreview",
+  "workspace/checkpointRestoreApply",
+] as const;
+
+export const WORKSPACE_REVERT_METHODS = [
+  "workspace/revertPatchPreview",
+  "workspace/revertPatchApply",
+  "workspace/revertPatchBatchPreview",
+  "workspace/revertPatchBatchApply",
+] as const;

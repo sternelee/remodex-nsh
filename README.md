@@ -110,7 +110,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 192 tests, headless, no capabilities needed
+nsh test                # 211 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 nsh check               # TypeScript 7 type check
 nsh build               # compile to .nsh/out

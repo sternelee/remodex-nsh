@@ -5,7 +5,7 @@
 // the desktop entry point in `App.tsx`.
 
 import process, { spawn } from "process";
-import { exists, mkdir, readFile, stat, writeFile } from "fs/promises";
+import { exists, mkdir, readFile, rmdir, stat, unlink, writeFile } from "fs/promises";
 import { connect } from "websocket";
 import type { ChildProcess } from "process";
 import { homedir } from "os";
@@ -24,7 +24,15 @@ import { rustBackend } from "../secure/rust-backend";
 import type { GitRunner } from "./git";
 import { createWorkspaceOperations } from "./workspace";
 import type { WorkspaceFileSystem, WorkspaceFileStat } from "./workspace";
-import { createGitHandler, createProjectHandler, createThreadContextHandler, createWorkspaceHandler } from "./local-handlers";
+import { createCheckpointOperations } from "./checkpoints";
+import type { CheckpointFiles, CheckpointGit, GitCallResult } from "./checkpoints";
+import { createRevertOperations, REVERT_GIT_TIMEOUT_MS } from "./revert";
+import {
+  createGitHandler,
+  createProjectHandler,
+  createThreadContextHandler,
+  createWorkspaceHandler,
+} from "./local-handlers";
 import { createProjectOperations } from "./project";
 import type { ProjectDirent, ProjectFileSystem } from "./project";
 import { readLatestContextWindowUsage } from "./rollout";
@@ -378,6 +386,106 @@ export function createNshCodexIo(options: { cwd?: string | null } = {}): {
   };
 }
 
+export function createNshCheckpointFiles(): CheckpointFiles {
+  return {
+    async read(path) {
+      if (!(await exists(path))) return null;
+      try {
+        return await readFile(path, "utf8");
+      } catch {
+        return null;
+      }
+    },
+    async write(path, text) {
+      await mkdir(dirnamePath(path));
+      await writeFile(path, text);
+    },
+    async readBytes(path) {
+      if (!(await exists(path))) return null;
+      try {
+        return await readFile(path);
+      } catch {
+        return null;
+      }
+    },
+    async writeBytes(path, bytes) {
+      await mkdir(dirnamePath(path));
+      await writeFile(path, bytes);
+    },
+    async mkdir(path) {
+      await mkdir(path, { recursive: true });
+    },
+    async copy(from, to) {
+      const bytes = await readFile(from);
+      await mkdir(dirnamePath(to));
+      await writeFile(to, bytes);
+    },
+    async mkdtemp(prefix) {
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        const candidate = `${prefix}${randomId(8)}`;
+        if (!(await exists(candidate))) {
+          await mkdir(candidate, { recursive: true });
+          return candidate;
+        }
+      }
+      throw new Error(`Could not create a temporary directory under ${prefix}`);
+    },
+    async remove(path) {
+      if (!(await exists(path))) return;
+      try {
+        await unlink(path);
+        return;
+      } catch {
+        try {
+          await rmdir(path);
+        } catch {
+          // Directory trees are removed by the caller when they matter.
+        }
+      }
+    },
+    async listFiles(path) {
+      const found: string[] = [];
+      const walk = async (directory: string, relative: string, depth: number) => {
+        if (depth > 6 || found.length > 400) return;
+        let entries: { name: string; isDirectory: () => boolean }[];
+        try {
+          entries = await readdir(directory, { withFileTypes: true });
+        } catch {
+          return;
+        }
+        for (const entry of entries) {
+          const nextRelative = relative ? `${relative}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) {
+            await walk(`${directory}/${entry.name}`, nextRelative, depth + 1);
+          } else {
+            found.push(nextRelative);
+          }
+        }
+      };
+      await walk(path, "", 0);
+      return found;
+    },
+  };
+}
+
+export function createNshCheckpointGit(): CheckpointGit {
+  return async (args, cwd, options) => {
+    try {
+      const result = await process.run("git", args, { cwd, timeoutMs: REVERT_GIT_TIMEOUT_MS });
+      return { code: 0, stdout: result.stdout, stderr: result.stderr } as GitCallResult;
+    } catch (error) {
+      const failure = error as { code?: number; stdout?: string; stderr?: string; message?: string };
+      const result: GitCallResult = {
+        code: typeof failure.code === "number" ? failure.code : 1,
+        stdout: failure.stdout ?? "",
+        stderr: failure.stderr ?? failure.message ?? "",
+      };
+      if (options?.allowFailure) return result;
+      throw new Error(result.stderr.trim() || `git ${args[0]} failed`);
+    }
+  };
+}
+
 export interface DesktopBridge {
   session: BridgeSession;
   settings: DesktopSettings;
@@ -432,6 +540,31 @@ export async function startDesktopBridge(options: {
     fs: createNshWorkspaceFileSystem(),
     imageRoots: [joinPath(dataDir, "images"), joinPath(homeDir, ".codex", "cache")],
   });
+  const checkpointFiles = createNshCheckpointFiles();
+  const checkpoints = createCheckpointOperations({
+    git: createNshCheckpointGit(),
+    files: checkpointFiles,
+    storeRoot: joinPath(dataDir, "checkpoints"),
+    readStatus: (cwd: string) => git.status(cwd),
+  });
+  const revert = createRevertOperations({
+    git: createNshCheckpointGit(),
+    files: checkpointFiles,
+    tempRoot: joinPath(dataDir, "tmp"),
+    readStatus: (cwd: string) => git.status(cwd),
+  });
+  const resolveRepoRoot = async (cwd: string): Promise<string> => {
+    try {
+      const result = await process.run("git", ["rev-parse", "--show-toplevel"], {
+        cwd,
+        timeoutMs: REVERT_GIT_TIMEOUT_MS,
+      });
+      const root = result.stdout.trim();
+      return root || cwd;
+    } catch {
+      return cwd;
+    }
+  };
   const project = createProjectOperations({
     fs: createNshProjectFileSystem(),
     homeDir,
@@ -526,7 +659,11 @@ export async function startDesktopBridge(options: {
     },
     extraHandlers: [
       createGitHandler(git),
-      createWorkspaceHandler(workspace),
+      createWorkspaceHandler(workspace, {
+        checkpoints,
+        revert,
+        resolveRepoRoot,
+      }),
       createProjectHandler(project),
       createThreadContextHandler({
         read: (params) => readLatestContextWindowUsage({
