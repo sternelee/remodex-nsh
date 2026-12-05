@@ -83,10 +83,14 @@ export function phoneTaskRows(threads: ThreadSummary[], query = ""): PhoneTaskRo
 
 export function phoneStatusLine(model: ThreadModel): string {
   const messages = model.messages();
-  if (!messages.length) return "No messages yet.";
-  if (model.pendingPrompt()) return "Codex is waiting for your answer.";
-  if (model.isStreaming()) return "Codex is working…";
-  return `${messages.length} message${messages.length === 1 ? "" : "s"}`;
+  const usage = model.usage();
+  const suffix = usage ? ` · ${usage.tokensUsed.toLocaleString()}/${usage.tokenLimit.toLocaleString()} tokens` : "";
+  const diffs = model.diffs().length;
+  const diffSuffix = diffs ? ` · ${diffs} diff update${diffs === 1 ? "" : "s"}` : "";
+  if (!messages.length) return `No messages yet.${suffix}`;
+  if (model.pendingPrompt()) return `Codex is waiting for your answer.${suffix}`;
+  if (model.isStreaming()) return `Codex is working…${suffix}`;
+  return `${messages.length} message${messages.length === 1 ? "" : "s"}${suffix}${diffSuffix}`;
 }
 
 export function phoneSettingLabels(model: ThreadModel): Array<{ label: string; value: string }> {

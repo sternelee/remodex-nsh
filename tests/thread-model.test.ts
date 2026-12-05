@@ -88,3 +88,19 @@ test("replayed notifications do not duplicate items", () => {
   expect(model.messages().length).toBe(3);
   expect(model.messages()[2]!.text).toBe("ok again");
 });
+
+test("token usage and turn diffs are tracked per thread", () => {
+  const model = createThreadModel("t1");
+  expect(model.usage()).toBe(null);
+  model.applyNotification("thread/tokenUsage/updated", {
+    threadId: "t1",
+    usage: { tokensUsed: 1200, tokenLimit: 200000 },
+  });
+  expect(model.usage()!.tokensUsed).toBe(1200);
+  expect(model.usage()!.tokenLimit).toBe(200000);
+
+  model.applyNotification("turn/diff/updated", { threadId: "t1", turnId: "turn_1", diff: "--- a\n+++ b\n" });
+  model.applyNotification("turn/diff/updated", { threadId: "t1", turnId: "turn_1", diff: "--- a\n+++ b\n+line\n" });
+  expect(model.diffs().length).toBe(1);
+  expect(model.diffs()[0]!.diff).toContain("+line");
+});

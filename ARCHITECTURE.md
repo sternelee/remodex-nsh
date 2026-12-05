@@ -136,7 +136,7 @@ code means "someone else owns this session". Send calls made while offline queue
 - `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account) and
   `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the "This iPhone" switch.
 
-## Testing strategy (238 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (239 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.

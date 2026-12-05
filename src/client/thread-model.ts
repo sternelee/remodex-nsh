@@ -53,6 +53,16 @@ export interface ThreadMessage {
   subagentName?: string | null;
 }
 
+export interface ThreadUsage {
+  tokensUsed: number;
+  tokenLimit: number;
+}
+
+export interface ThreadDiff {
+  turnId: string | null;
+  diff: string;
+}
+
 export interface ThreadSummary {
   id: string;
   title: string | null;
@@ -140,6 +150,8 @@ export interface ThreadModel {
   pendingPrompt(): ThreadMessage | null;
   search(query: string): ThreadMessage[];
   isStreaming(): boolean;
+  usage(): ThreadUsage | null;
+  diffs(): ThreadDiff[];
   applyThreadRead(value: JsonValue): void;
   applyNotification(method: string, params: JsonObject): boolean;
   applySnapshot(messages: ThreadMessage[], thread: ThreadSummary | null): void;
@@ -154,6 +166,8 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
   let thread: ThreadSummary | null = { id: threadId, title: null, cwd: null, updatedAt: null };
   let messages: ThreadMessage[] = [];
   let order = 0;
+  let usage: ThreadUsage | null = null;
+  let diffs: ThreadDiff[] = [];
   const streaming = new Set<string>();
 
   function upsert(next: ThreadMessage, streamingFlag = false): void {
@@ -231,6 +245,12 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
     isStreaming() {
       return streaming.size > 0;
     },
+    usage() {
+      return usage;
+    },
+    diffs() {
+      return [...diffs];
+    },
     applySnapshot(nextMessages, nextThread) {
       messages = [];
       order = 0;
@@ -252,6 +272,7 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
       messages = [];
       order = 0;
       streaming.clear();
+      diffs = [];
       const turns = firstNonEmptyArray(payload.turns, threadRecord.turns);
       for (const entry of turns) {
         const turn = asObject(entry);
@@ -328,6 +349,20 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
               upsert({ ...message, isStreaming: false }, false);
             }
           }
+          return false;
+        }
+        case "thread/tokenUsage/updated": {
+          const record = asObject(params.usage) ?? asObject(params.tokenUsage) ?? params;
+          const used = record.tokensUsed ?? record.tokens_used ?? record.totalTokens;
+          const limit = record.tokenLimit ?? record.token_limit ?? record.contextWindow ?? record.modelContextWindow;
+          if (typeof used !== "number" || typeof limit !== "number" || limit <= 0) return false;
+          usage = { tokensUsed: Math.min(Math.max(used, 0), limit), tokenLimit: limit };
+          return false;
+        }
+        case "turn/diff/updated": {
+          const diff = asTrimmedString(params.diff) || asTrimmedString(params.unifiedDiff);
+          if (!diff) return false;
+          diffs = [...diffs.filter((entry) => entry.turnId !== turnId), { turnId, diff }];
           return false;
         }
         case "thread/name/updated": {

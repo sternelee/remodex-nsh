@@ -32,7 +32,7 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 14 UI tests |
 | **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 4 controller tests |
 | Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 19 cargo tests + e2e |
-| Phone thread model (event soup → ordered messages, plan, prompts) | `src/client/thread-model.ts` | ✅ 5 tests |
+| Phone thread model (event soup → ordered messages, plan, prompts, token usage, diffs) | `src/client/thread-model.ts` | ✅ 6 tests |
 | Phone screens (search, kinds, plan, steer, settings, feed) | `src/ui/phone-views.ts`, `src/ui/phone-controller.ts` | ✅ 8 tests |
 | Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
 | Phone actions: image attachments, prompt answers, approvals, queueing | `src/ui/phone-controller.ts` | ✅ 3 tests |
@@ -40,7 +40,7 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Phone role in the same window (Pair / Tasks / Account screens) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 3 UI tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **238 passed / 0 failed** across 23 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **239 passed / 0 failed** across 23 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -132,7 +132,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 238 tests, headless, no capabilities needed
+nsh test                # 239 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787
