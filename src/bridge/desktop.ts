@@ -11,6 +11,7 @@ import type { ChildProcess } from "process";
 import { homedir } from "os";
 
 import { createLiveMirror } from "./live-mirror";
+import { createAccountActions, createThreadHandler, createThreadOperations } from "./threads";
 import { createLaunchAgentOperations } from "./launch-agent";
 
 import { createSpawnTransport, createCodexLaunchPlans } from "../codex/transport";
@@ -55,6 +56,7 @@ import { composeSanitizedAuthStatusFromSettledResults } from "./account";
 import { createThreadRuntimeSettingsStore } from "./runtime-settings";
 import { BRIDGE_VERSION } from "./session";
 import type { JsonValue } from "../core/json";
+import { parseJsonObject } from "../core/json";
 import { generateDeviceIdentity, importIdentity } from "../secure/keys";
 import type { IdentityWithKey, StoredKeyPair } from "../secure/keys";
 import { MemoryTrustedPhoneStore } from "../secure/mac";
@@ -909,6 +911,35 @@ export async function startDesktopBridge(options: {
     now,
   });
 
+  const preferencesFile = joinPath(dataDir, "preferences.json");
+  let preferencesSnapshot: JsonObject = {};
+  try {
+    preferencesSnapshot = (parseJsonObject(await readFile(preferencesFile, "utf8")) ?? {}) as JsonObject;
+  } catch {
+    preferencesSnapshot = {};
+  }
+  const threadRequest = (method: string, params: JsonObject, requestOptions?: { timeoutMs?: number }): Promise<JsonValue> => {
+    if (!refs.session) return Promise.reject(new Error("The bridge is still starting."));
+    return refs.session.codexRequest(method, params, requestOptions);
+  };
+  const threadHandler = createThreadHandler({
+    threads: createThreadOperations({ request: threadRequest }),
+    accountAction: createAccountActions({
+      request: threadRequest,
+      openOnMac: async () => ({ opened: false, reason: "Open the Codex app on this Mac to finish signing in." }),
+    }),
+    preferences: {
+      read: async () => preferencesSnapshot,
+      write: async (value) => {
+        preferencesSnapshot = value;
+        await writeFile(preferencesFile, JSON.stringify(value));
+      },
+    },
+    wakeDisplay: async () => {
+      await process.run("caffeinate", ["-u", "-t", "60"]);
+    },
+  });
+
   const rolloutRoot = joinPath(homeDir, ".codex", "sessions");
   const liveMirror = createLiveMirror({
     sessionsRoot: rolloutRoot,
@@ -962,6 +993,7 @@ export async function startDesktopBridge(options: {
     },
     extraHandlers: [
       createGitHandler(git),
+      threadHandler,
       createWorkspaceHandler(workspace, {
         checkpoints,
         revert,

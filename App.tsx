@@ -1,5 +1,5 @@
 import { Clipboard, Scroll, Text, View, effect, mount, signal } from "nsh";
-import { Button, Editor } from "nsh/base";
+import { Button, DiffView, Editor } from "nsh/base";
 import type { JSX } from "nsh/types";
 import type { JsonValue } from "./src/core/json";
 
@@ -37,11 +37,12 @@ import type {
   ThreadSummary,
 } from "./src/ui/state";
 
-type Screen = "bridge" | "chats" | "settings";
+type Screen = "bridge" | "chats" | "tools" | "settings";
 
 const SCREENS: { id: Screen; label: string }[] = [
   { id: "bridge", label: "Bridge" },
   { id: "chats", label: "Chats" },
+  { id: "tools", label: "Tools" },
   { id: "settings", label: "Settings" },
 ];
 
@@ -204,6 +205,11 @@ function App() {
   const phoneNotice = signal<string | null>(null);
   const phoneAnswer = signal("");
   const agentStatus = signal<string | null>(null);
+  const toolLines = signal<string[]>([]);
+  const gitDiff = signal("");
+  const voiceResult = signal("");
+  const voiceAudio = signal("");
+  const pushToken = signal("");
 
   function refreshSnapshot(): void {
     const active = controller();
@@ -359,6 +365,52 @@ function App() {
     } finally {
       busy.set(false);
     }
+  }
+
+  function pushToolLine(message: string): void {
+    toolLines.set([...toolLines().slice(-19), message]);
+  }
+
+  async function runBridgeMethod(method: string, params?: JsonValue): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    try {
+      const result = await active.request(method, params);
+      pushToolLine(`${method} → ${JSON.stringify(result).slice(0, 200)}`);
+      if (method === "git/diff" && typeof (result as { patch?: unknown }).patch === "string") {
+        gitDiff.set(String((result as { patch: string }).patch));
+      }
+      if (method === "voice/transcribe" && typeof (result as { text?: unknown }).text === "string") {
+        voiceResult.set(String((result as { text: string }).text));
+      }
+    } catch (error) {
+      pushToolLine(`${method} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function transcribeVoice(): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    const audio = voiceAudio().trim();
+    if (!audio) {
+      pushToolLine("Paste base64 WAV (24 kHz mono) or M4A first.");
+      return;
+    }
+    await runBridgeMethod("voice/transcribe", {
+      audioBase64: audio,
+      mimeType: audio.startsWith("data:audio/mp4") ? "audio/mp4" : "audio/wav",
+      sampleRateHz: 24000,
+      durationMs: 1000,
+    });
+  }
+
+  async function registerPush(): Promise<void> {
+    const token = pushToken().trim();
+    if (!token) {
+      pushToolLine("Paste the APNs device token first.");
+      return;
+    }
+    await runBridgeMethod("notifications/push/register", { deviceToken: token, alertsEnabled: true });
   }
 
   async function refreshAgent(): Promise<void> {
@@ -647,6 +699,7 @@ function App() {
         void refreshPhoneThreads(true);
       }
       refreshPhone();
+      active.onPendingChange(() => refreshPhoneFeed());
       active.onStateChange(() => {
         refreshPhone();
         refreshPhoneFeed();
@@ -802,6 +855,65 @@ function App() {
             </View>
           ))
         ) : null}
+      </View>
+    );
+  }
+
+  function renderTools() {
+    return (
+      <View class="gap-3">
+        {card("Git", "Diff, log and status read straight from the bridge.", (
+          <View class="gap-2">
+            <View class="flex-row gap-2">
+              <ActionButton label="Git status" onPress={() => void runBridgeMethod("git/status", {})} disabled={busy()} />
+              <ActionButton label="Git diff" onPress={() => void runBridgeMethod("git/diff", {})} disabled={busy()} />
+              <ActionButton label="Git log" onPress={() => void runBridgeMethod("git/log", {})} disabled={busy()} />
+            </View>
+            {gitDiff() ? <DiffView patch={gitDiff()} /> : null}
+          </View>
+        ))}
+        {card("Codex pets", "Sprite sheets the Codex desktop app installed on this Mac.", (
+          <View class="flex-row gap-2">
+            <ActionButton label="List pets" onPress={() => void runBridgeMethod("pet/list", {})} disabled={busy()} />
+            <ActionButton label="OpenCode models" onPress={() => void runBridgeMethod("opencode/models", {})} disabled={busy()} />
+          </View>
+        ))}
+        {card("Voice", "Transcribe WAV (24 kHz mono) or M4A audio on the Mac.", (
+          <View class="gap-2">
+            <Editor
+              value={voiceAudio()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="base64 audio"
+              onChange={(event: { value: string }) => voiceAudio.set(event.value)}
+            />
+            <ActionButton label="Transcribe" onPress={() => void transcribeVoice()} disabled={busy()} />
+            {voiceResult() ? <Text class="text-xs text-foreground">{voiceResult()}</Text> : null}
+          </View>
+        ))}
+        {card("Push", "Register this device for run-completion alerts.", (
+          <View class="gap-2">
+            <Editor
+              value={pushToken()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="APNs device token"
+              onChange={(event: { value: string }) => pushToken.set(event.value)}
+            />
+            <ActionButton label="Register device" onPress={() => void registerPush()} disabled={busy()} />
+          </View>
+        ))}
+        {card("Bridge log", "Replies for the buttons above.", (
+          <View class="gap-0.5">
+            {toolLines().length ? (
+              toolLines().map((line) => (
+                <Text class="font-mono text-[11px] text-muted-foreground">{line}</Text>
+              ))
+            ) : (
+              <Text class="text-xs text-muted-foreground">No calls yet.</Text>
+            )}
+          </View>
+        ))}
       </View>
     );
   }
@@ -1179,6 +1291,7 @@ function App() {
           ) : null}
           {role() === "mac" && screen() === "bridge" ? renderBridge() : null}
           {role() === "mac" && screen() === "chats" ? renderChats() : null}
+          {role() === "mac" && screen() === "tools" ? renderTools() : null}
           {role() === "mac" && screen() === "settings" ? renderSettings() : null}
           {role() === "phone" ? renderPhone() : null}
         </View>

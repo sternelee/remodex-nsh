@@ -40,8 +40,10 @@ built from this repository, or the original Node bridge, interchangeably.
 ## End-to-end flow
 
 1. **Pairing.** `MacSecureTransport.createPairingPayload()` emits
-   `{v:2, relay, sessionId, macDeviceId, macIdentityPublicKey, expiresAt, displayName}`. The phone
-   scans it, stores the Mac identity, and opens the relay as `iphone`.
+   `{v:2, relay, sessionId, macDeviceId, macIdentityPublicKey, expiresAt, displayName}`. The payload
+   is the QR code's contents; in this build the phone role receives it as pasted text (the desktop
+   window can copy it) or skips pairing entirely through a signed trusted-session resolve. The phone
+   stores the Mac identity and opens the relay as `iphone`.
 2. **Handshake.** The phone sends `clientHello` (identity + ephemeral X25519 key + nonce). The Mac
    builds the transcript, signs it with its Ed25519 identity, and answers `serverHello`
    (`keyEpoch`, `bridgeReplayEpoch`, `macSignature`, echoed `clientNonce`). The phone verifies,
@@ -136,7 +138,7 @@ code means "someone else owns this session". Send calls made while offline queue
 - `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account) and
   `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the "This iPhone" switch.
 
-## Testing strategy (245 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (251 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -222,6 +224,7 @@ grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push
 | `src/bridge/live-mirror.ts` | follows the desktop rollout tail for a thread and pushes only unseen messages to the phone (`remodex/history/appended`) — the shared-history behaviour the desktop IPC used to provide |
 | `src/bridge/history.ts` | rollout JSONL → ordered messages (chat / thinking / tool call), used by the mirror and by tests |
 | `src/bridge/launch-agent.ts` | LaunchAgent plist + `install`/`uninstall`/`status` (the `remodex up` equivalent, `launchctl bootstrap gui/<uid>`) |
+| `src/bridge/threads.ts` | bridge-owned thread/account/desktop actions: archive, unarchive, fork, generateTitle, turns list, local search, goals, account login/cancel/logout (auth URL never leaves the Mac), activity, desktop preferences and display wake |
 
 ## Rust core (`ext/remodex-native`)
 

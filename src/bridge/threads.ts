@@ -1,0 +1,279 @@
+// Bridge-owned thread and account actions that the original bridge answered itself
+// (`thread/archive`, `thread/fork`, `thread/generateTitle`, `thread/turns/list`,
+// `account/login/start|cancel|logout`), so the phone does not need app-server internals.
+
+import type { JsonObject, JsonValue } from "../core/json";
+import { asArray, asObject, asTrimmedString, isJsonObject } from "../core/json";
+import type { BridgeHandler, BridgeHandlerContext, BridgeRpcRequest } from "./router";
+import { buildErrorResponse } from "./router";
+
+export const THREAD_LOCAL_METHODS = [
+  "thread/archive",
+  "thread/unarchive",
+  "thread/fork",
+  "thread/generateTitle",
+  "thread/turns/list",
+  "thread/search",
+  "thread/goal/read",
+  "thread/goal/set",
+  "thread/goal/clear",
+] as const;
+
+export const ACCOUNT_LOCAL_METHODS = [
+  "account/login/start",
+  "account/login/cancel",
+  "account/logout",
+  "account/login/openOnMac",
+] as const;
+
+export const ACTIVITY_LOCAL_METHODS = ["remodex/activity/read", "turn/activity"] as const;
+
+export const DESKTOP_LOCAL_METHODS = [
+  "desktop/preferences/read",
+  "desktop/preferences/write",
+  "desktop/wakeDisplay",
+  "desktop/handoff/status",
+] as const;
+
+export type ThreadRequest = (method: string, params: JsonObject, options?: { timeoutMs?: number }) => Promise<JsonValue>;
+
+export interface ThreadOperationsOptions {
+  request: ThreadRequest;
+  now?: () => number;
+  /** Local preferences file (desktop/preferences/*). */
+  preferences?: { read(): Promise<JsonObject>; write(value: JsonObject): Promise<void> };
+  wakeDisplay?: () => Promise<void>;
+}
+
+export interface ThreadOperations {
+  archive(threadId: string, archived: boolean): Promise<JsonValue>;
+  fork(threadId: string, options?: { title?: string }): Promise<JsonValue>;
+  generateTitle(threadId: string): Promise<JsonValue>;
+  listTurns(threadId: string, options?: { limit?: number; cursor?: string }): Promise<JsonValue>;
+  search(query: string, threads: JsonValue[]): JsonValue;
+  goal(threadId: string, action: "read" | "set" | "clear", value?: JsonValue): Promise<JsonValue>;
+}
+
+function requireThreadId(params: JsonObject): string {
+  const threadId = asTrimmedString(params.threadId) || asTrimmedString(params.thread_id);
+  if (!threadId) {
+    throw Object.assign(new Error("This request needs a threadId."), { errorCode: "missing_thread_id" });
+  }
+  return threadId;
+}
+
+export function createThreadOperations(options: ThreadOperationsOptions): ThreadOperations {
+  return {
+    async archive(threadId: string, archived: boolean): Promise<JsonValue> {
+      const method = archived ? "thread/archive" : "thread/unarchive";
+      const result = await options.request(method, { threadId });
+      return { threadId, archived, result };
+    },
+    async fork(threadId: string, forkOptions?: { title?: string }): Promise<JsonValue> {
+      const params: JsonObject = { threadId };
+      if (forkOptions?.title) params.title = forkOptions.title;
+      const result = await options.request("thread/fork", params);
+      const record = isJsonObject(result) ? result : {};
+      const newThreadId =
+        asTrimmedString(record.threadId) || asTrimmedString(asObject(record.thread)?.id) || null;
+      return { threadId, forkedThreadId: newThreadId, result };
+    },
+    async generateTitle(threadId: string): Promise<JsonValue> {
+      const result = await options.request("thread/generateTitle", { threadId });
+      const record = isJsonObject(result) ? result : {};
+      return {
+        threadId,
+        title: asTrimmedString(record.title) || asTrimmedString(record.name) || "",
+        result,
+      };
+    },
+    async listTurns(threadId: string, listOptions?: { limit?: number; cursor?: string }): Promise<JsonValue> {
+      const params: JsonObject = { threadId };
+      if (typeof listOptions?.limit === "number") params.limit = listOptions.limit;
+      if (listOptions?.cursor) params.cursor = listOptions.cursor;
+      const result = await options.request("thread/turns/list", params);
+      const record = isJsonObject(result) ? result : {};
+      const turns = asArray(record.turns) ?? asArray(record.data) ?? [];
+      return {
+        threadId,
+        turns,
+        cursor: asTrimmedString(record.nextCursor) || asTrimmedString(record.cursor) || null,
+      };
+    },
+    search(query: string, threads: JsonValue[]): JsonValue {
+      const needle = query.trim().toLowerCase();
+      if (!needle) return threads;
+      return threads.filter((thread) => {
+        if (!isJsonObject(thread)) return false;
+        const haystack = [
+          asTrimmedString(thread.title),
+          asTrimmedString(thread.name),
+          asTrimmedString(thread.preview),
+          asTrimmedString(thread.cwd),
+        ]
+          .join(" ")
+          .toLowerCase();
+        return haystack.includes(needle);
+      });
+    },
+    async goal(threadId: string, action: "read" | "set" | "clear", value?: JsonValue): Promise<JsonValue> {
+      if (action === "read") {
+        const result = await options.request("thread/goal/read", { threadId });
+        return { threadId, goal: result ?? null };
+      }
+      if (action === "clear") {
+        await options.request("thread/goal/clear", { threadId });
+        return { threadId, goal: null };
+      }
+      const result = await options.request("thread/goal/set", { threadId, goal: value ?? null });
+      return { threadId, goal: result ?? value ?? null };
+    },
+  };
+}
+
+/** `account/login/start` etc. stay on the Mac: the phone never sees the token. */
+export function createAccountActions(options: {
+  request: ThreadRequest;
+  openOnMac?: (params: JsonObject) => Promise<JsonValue>;
+}): (method: string, params: JsonObject) => Promise<JsonValue> {
+  return async (method, params) => {
+    switch (method) {
+    case "account/login/start": {
+      const result = await options.request("account/login/start", params);
+      const record = isJsonObject(result) ? result : {};
+      // Never forward the raw auth URL token; the phone only needs to know a login started.
+      return {
+        loginId: asTrimmedString(record.loginId) || asTrimmedString(record.id) || null,
+        started: true,
+        openOnMac: Boolean(options.openOnMac),
+      };
+    }
+    case "account/login/cancel":
+      await options.request("account/login/cancel", params);
+      return { cancelled: true };
+    case "account/logout":
+      await options.request("account/logout", params);
+      return { loggedOut: true };
+    case "account/login/openOnMac":
+      if (!options.openOnMac) {
+        throw Object.assign(new Error("Opening the login page needs the Mac runtime."), {
+          errorCode: "desktop_unavailable",
+        });
+      }
+      return options.openOnMac(params);
+    default:
+      throw Object.assign(new Error(`Unsupported account action: ${method}`), {
+        errorCode: "account_action_unknown",
+      });
+    }
+  };
+}
+
+export interface BridgeSubsystemHandlerOptions {
+  threads?: ThreadOperations;
+  accountAction?: (method: string, params: JsonObject) => Promise<JsonValue>;
+  preferences?: { read(): Promise<JsonObject>; write(value: JsonObject): Promise<void> };
+  wakeDisplay?: () => Promise<void>;
+  activity?: (params: JsonObject) => JsonValue;
+}
+
+/** One handler for the thread/account/activity/desktop families above. */
+export function createThreadHandler(options: BridgeSubsystemHandlerOptions): BridgeHandler {
+  return (request: BridgeRpcRequest, context: BridgeHandlerContext): boolean => {
+    const method = asTrimmedString(request.method);
+    const params = isJsonObject(request.params as JsonValue) ? (request.params as JsonObject) : {};
+    const known =
+      (THREAD_LOCAL_METHODS as readonly string[]).includes(method) ||
+      (ACCOUNT_LOCAL_METHODS as readonly string[]).includes(method) ||
+      (ACTIVITY_LOCAL_METHODS as readonly string[]).includes(method) ||
+      (DESKTOP_LOCAL_METHODS as readonly string[]).includes(method);
+    if (!known) return false;
+
+    const work = (async (): Promise<JsonValue> => {
+      if ((THREAD_LOCAL_METHODS as readonly string[]).includes(method)) {
+        const threads = options.threads;
+        if (!threads) {
+          throw Object.assign(new Error(`Thread actions are unavailable: ${method}`), {
+            errorCode: "thread_actions_unavailable",
+          });
+        }
+        switch (method) {
+        case "thread/archive":
+        case "thread/unarchive":
+          return threads.archive(requireThreadId(params), method === "thread/archive");
+        case "thread/fork":
+          return threads.fork(requireThreadId(params), {
+            title: asTrimmedString(params.title) || undefined,
+          });
+        case "thread/generateTitle":
+          return threads.generateTitle(requireThreadId(params));
+        case "thread/turns/list":
+          return threads.listTurns(requireThreadId(params), {
+            limit: typeof params.limit === "number" ? params.limit : undefined,
+            cursor: asTrimmedString(params.cursor) || undefined,
+          });
+        case "thread/search": {
+          const query = asTrimmedString(params.query) || asTrimmedString(params.text);
+          return { threads: threads.search(query, asArray(params.threads) ?? []) };
+        }
+        default: {
+          const action = method.endsWith("/clear") ? "clear" : method.endsWith("/set") ? "set" : "read";
+          return threads.goal(requireThreadId(params), action, params.goal);
+        }
+        }
+      }
+
+      if ((ACCOUNT_LOCAL_METHODS as readonly string[]).includes(method)) {
+        const action = options.accountAction;
+        if (!action) {
+          throw Object.assign(new Error("Account actions need the Mac runtime."), {
+            errorCode: "account_actions_unavailable",
+          });
+        }
+        return action(method, params);
+      }
+
+      if ((ACTIVITY_LOCAL_METHODS as readonly string[]).includes(method)) {
+        if (!options.activity) return { items: [], cursor: null };
+        return options.activity(params);
+      }
+
+      // desktop/*
+      switch (method) {
+      case "desktop/preferences/read":
+        return options.preferences ? options.preferences.read() : {};
+      case "desktop/preferences/write": {
+        if (!options.preferences) {
+          throw Object.assign(new Error("Desktop preferences need the Mac runtime."), {
+            errorCode: "desktop_unavailable",
+          });
+        }
+        const next = isJsonObject(params.preferences as JsonValue) ? (params.preferences as JsonObject) : params;
+        await options.preferences.write(next);
+        return next;
+      }
+      case "desktop/wakeDisplay":
+        if (!options.wakeDisplay) {
+          throw Object.assign(new Error("Waking the display needs the Mac runtime."), {
+            errorCode: "desktop_unavailable",
+          });
+        }
+        await options.wakeDisplay();
+        return { woken: true };
+      default:
+        return { handoff: "local", available: true };
+      }
+    })();
+
+    work
+      .then((result) => context.send(JSON.stringify({ jsonrpc: "2.0", id: request.id, result })))
+      .catch((error: unknown) => {
+        const code =
+          (error as { errorCode?: string }).errorCode ?? "thread_action_failed";
+        const message = error instanceof Error ? error.message : String(error);
+        context.send(buildErrorResponse(request.id, { code: -32000, message, data: { errorCode: code } }));
+      });
+    context.track?.(work);
+    return true;
+  };
+}

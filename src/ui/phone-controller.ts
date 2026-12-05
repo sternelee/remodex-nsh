@@ -75,6 +75,8 @@ export interface PhoneUiController {
   resolveApproval(threadId: string, requestId: string, decision: "approve" | "deny"): Promise<void>;
   /** Server-initiated requests (approvals, prompts) still awaiting an answer. */
   pendingRequests(): Array<{ id: string; method: string; params: JsonValue }>;
+  /** Fires whenever a server request arrives or is answered, so the UI can re-render. */
+  onPendingChange(handler: () => void): void;
   /** Prompts typed while a turn was running, drained by the next send. */
   queuedPrompts(threadId: string): string[];
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
@@ -130,6 +132,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   const models = new Map<string, ThreadModel>();
   const queued = new Map<string, string[]>();
   const feed: Array<{ method: string; summary: string }> = [];
+  const pendingHandlers: Array<() => void> = [];
   function getModel(threadId: string): ThreadModel {
     const existing = models.get(threadId);
     if (existing) return existing;
@@ -254,6 +257,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     });
     session.onStateChange(() => {
       publish();
+    });
+    session.onServerRequest(() => {
+      // Approvals and prompts must surface immediately, not on the next refresh.
+      for (const handler of pendingHandlers) handler();
     });
     session.onNotification((envelope) => {
       const method = typeof envelope.method === "string" ? envelope.method : "";
@@ -417,6 +424,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     },
     queuedPrompts: (threadId) => [...(queued.get(threadId) ?? [])],
     pendingRequests: () => (session ? session.pendingRequests() : []),
+    onPendingChange: (handler) => {
+      pendingHandlers.push(handler);
+    },
     interruptTurn: async (threadId, turnId) => {
       const current = requireSession("Stopping the turn");
       await current.interruptTurn(threadId, turnId);

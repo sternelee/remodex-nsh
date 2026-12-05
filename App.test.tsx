@@ -108,3 +108,13 @@ test("phone account screen shows the pairing identity", async () => {
   expect(texts).toContain("Device");
   expect(texts).toContain("Trusted Mac");
 });
+
+test("the tools screen exposes git, pets, voice and push actions", async () => {
+  const app = await open("./App.tsx");
+  app.press("Tools");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Git status")));
+  const texts = app.texts().join("\n");
+  for (const label of ["Git status", "Git diff", "Git log", "List pets", "OpenCode models", "Transcribe", "Register device", "Bridge log"]) {
+    expect(texts.includes(label)).toBe(true);
+  }
+});

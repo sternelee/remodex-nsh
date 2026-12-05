@@ -127,6 +127,7 @@ export function previewPhoneController(): PhoneUiController {
     },
     notificationFeed: () => [],
     pendingRequests: () => [],
+    onPendingChange: () => {},
     openThreadModel: () => null,
     openThread: async (threadId) => {
       const thread = sample.find((item) => item.id === threadId);
