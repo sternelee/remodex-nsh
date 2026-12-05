@@ -129,3 +129,31 @@ test("thread handler error paths return JSON-RPC errors with error codes", async
   expect(error.code).toBe(-32000);
   expect(error.data.errorCode).toBe("thread_actions_unavailable");
 });
+
+test("activity subscriptions and desktop handoff aliases are answered", async () => {
+  const sent: string[] = [];
+  const context = {
+    send: (text: string) => {
+      sent.push(text);
+    },
+    now: () => 1,
+    bridgeVersion: "4.0.0",
+    forwardToCodex: () => {},
+    account: {},
+  };
+  const handler = createThreadHandler({
+    continueOnDesktop: async (threadId: string) => ({ success: true, threadId }),
+  });
+  handler(request("remodex/activity/subscribe", { threadId: "thread_1" }), context as never);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(JSON.parse(sent[0] ?? "{}").result.subscribed).toBe(true);
+
+  expect(handler(request("desktop/continueOnMac", { threadId: "thread_1" }), context as never)).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(JSON.parse(sent[1] ?? "{}").result.success).toBe(true);
+  expect(JSON.parse(sent[1] ?? "{}").result.threadId).toBe("thread_1");
+
+  handler(request("desktop/handoff", { threadId: "thread_2" }), context as never);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(JSON.parse(sent[2] ?? "{}").result.threadId).toBe("thread_2");
+});

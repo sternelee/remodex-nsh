@@ -110,6 +110,8 @@ export interface ProjectOperations {
   searchDirectories(params: unknown): Promise<{ path: string; entries: ProjectDirectoryEntry[] }>;
   validatePath(params: unknown): Promise<ProjectValidation>;
   createDirectory(params: unknown): Promise<{ path: string; parentPath: string; name: string }>;
+  /** A chat root with no repository: `~/Documents/Codex/<name>` by default. */
+  createRootlessChatRoot(params: unknown): Promise<{ path: string; created: boolean }>;
 }
 
 /** Builds the folder operations the bridge exposes to the phone. */
@@ -344,10 +346,49 @@ export function createProjectOperations(options: ProjectHandlerOptions): Project
       const created = await requireUsableDirectory(targetPath);
       return { path: created.path, parentPath: parent.path, name: basenamePath(created.path) };
     },
+
+    /** `project/createRootlessChatRoot`: a chat root outside any git repository. */
+    async createRootlessChatRoot(params) {
+      const record = isJsonObject(params as JsonValue) ? (params as Record<string, JsonValue>) : {};
+      const nameRaw =
+        asTrimmedString(record.name) ??
+        asTrimmedString(record.chatName) ??
+        asTrimmedString(record.title) ??
+        `chat-${Math.abs(Math.round(options.now ? options.now() : 0))}`;
+      const name = normalizeNewDirectoryName(nameRaw);
+      const root = normalizeCandidatePath(joinPath(options.homeDir, ROOTLESS_DEFAULT_ROOT));
+      if (!allowed(root)) {
+        throw projectError("path_not_allowed", "That folder is outside the allowed local project locations.");
+      }
+      const existingRoot = await options.fs.stat(root);
+      if (!existingRoot?.isDirectory) {
+        try {
+          await options.fs.mkdir(root);
+        } catch {
+          throw projectError("create_failed", "Unable to create that folder.");
+        }
+      }
+      const targetPath = joinPath(root, name);
+      if (!allowed(targetPath)) {
+        throw projectError("path_not_allowed", "That folder is outside the allowed local project locations.");
+      }
+      const existing = await validateDirectory(targetPath);
+      if (existing.exists) return { path: existing.path, created: false };
+      try {
+        await options.fs.mkdir(targetPath);
+      } catch {
+        throw projectError("create_failed", "Unable to create that folder.");
+      }
+      const created = await requireUsableDirectory(targetPath);
+      return { path: created.path, created: true };
+    },
   };
 }
 
 /** `project/*` methods answered locally by the bridge. */
+export const PROJECT_ROOTLESS_METHOD = "project/createRootlessChatRoot";
+const ROOTLESS_DEFAULT_ROOT = "Documents/Codex";
+
 export const PROJECT_LOCAL_METHODS = [
   "project/quickLocations",
   "project/projectlessRoots",
@@ -355,6 +396,7 @@ export const PROJECT_LOCAL_METHODS = [
   "project/searchDirectories",
   "project/validatePath",
   "project/createDirectory",
+  PROJECT_ROOTLESS_METHOD,
 ] as const;
 
 export function isProjectLocalMethod(method: string): boolean {

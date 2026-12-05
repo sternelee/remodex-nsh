@@ -27,13 +27,20 @@ export const ACCOUNT_LOCAL_METHODS = [
   "account/login/openOnMac",
 ] as const;
 
-export const ACTIVITY_LOCAL_METHODS = ["remodex/activity/read", "turn/activity"] as const;
+export const ACTIVITY_LOCAL_METHODS = [
+  "remodex/activity/read",
+  "remodex/activity/subscribe",
+  "remodex/activity/unsubscribe",
+  "turn/activity",
+] as const;
 
 /** Method names the app-server and the shipping iPhone app actually use, plus accepted aliases. */
 export const METHOD_ALIASES: Record<string, string> = {
   "thread/goal/read": "thread/goal/get",
   "opencode/models": "remodex/opencode/models",
   "desktop/preferences/write": "desktop/preferences/update",
+  "desktop/continueOnMac": "desktop/continueOnDesktop",
+  "desktop/handoff": "desktop/continueOnDesktop",
 };
 
 export const DESKTOP_LOCAL_METHODS = [
@@ -42,6 +49,8 @@ export const DESKTOP_LOCAL_METHODS = [
   "desktop/preferences/update",
   "desktop/wakeDisplay",
   "desktop/continueOnDesktop",
+  "desktop/continueOnMac",
+  "desktop/handoff",
   "desktop/bridge/updateAndRestart",
   "desktop/handoff/status",
 ] as const;
@@ -202,6 +211,8 @@ export interface BridgeSubsystemHandlerOptions {
 
 /** One handler for the thread/account/activity/desktop families above. */
 export function createThreadHandler(options: BridgeSubsystemHandlerOptions): BridgeHandler {
+  /** Threads the phone asked to follow: activity is only pushed for these. */
+  const subscriptions = new Set<string>();
   return (request: BridgeRpcRequest, context: BridgeHandlerContext): boolean => {
     const rawMethod = asTrimmedString(request.method);
     const method = METHOD_ALIASES[rawMethod] ?? rawMethod;
@@ -262,6 +273,21 @@ export function createThreadHandler(options: BridgeSubsystemHandlerOptions): Bri
       }
 
       if ((ACTIVITY_LOCAL_METHODS as readonly string[]).includes(method)) {
+        if (method === "remodex/activity/subscribe") {
+          const threadId = asTrimmedString(params.threadId);
+          if (!threadId) {
+            throw Object.assign(new Error("remodex/activity/subscribe needs a threadId."), {
+              errorCode: "missing_thread_id",
+            });
+          }
+          subscriptions.add(threadId);
+          return { subscribed: true, threadId };
+        }
+        if (method === "remodex/activity/unsubscribe") {
+          const threadId = asTrimmedString(params.threadId);
+          if (threadId) subscriptions.delete(threadId);
+          return { subscribed: false, threadId };
+        }
         if (!options.activity) return { items: [], cursor: null };
         return options.activity(params);
       }

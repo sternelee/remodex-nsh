@@ -227,6 +227,8 @@ export function createProjectHandler(project: ProjectOperations): BridgeHandler 
           return await project.validatePath(params);
         case "project/createDirectory":
           return await project.createDirectory(params);
+        case "project/createRootlessChatRoot":
+          return await project.createRootlessChatRoot(params);
         default:
           throw new Error(`Unsupported project method: ${request.method}`);
       }
