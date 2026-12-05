@@ -30,6 +30,9 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Project folder picker (`project/*`) and context-window usage from rollout JSONL | `src/bridge/project.ts`, `rollout.ts` | ✅ 14 tests |
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `desktop.ts` | ✅ 3 end-to-end tests |
 | Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 14 UI tests |
+| **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 4 controller tests |
+| In-process relay for tests and previews (4001/4002/4003 semantics) | `src/client/memory-relay.ts` | ✅ covered by the client tests |
+| Phone role in the same window (Pair / Tasks / Account screens) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 3 UI tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
 `nsh check` is clean, `nsh test` is **122 passed / 0 failed**, `nsh build` emits a 394 KB bytecode
@@ -106,7 +109,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 171 tests, headless, no capabilities needed
+nsh test                # 183 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 nsh check               # TypeScript 7 type check
 nsh build               # compile to .nsh/out

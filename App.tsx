@@ -6,6 +6,9 @@ import type { JsonValue } from "./src/core/json";
 import { PREVIEW_NOTICE, previewController } from "./src/ui/controller";
 import type { BridgeController, BridgeControllerSettings } from "./src/ui/controller";
 import { createLiveController } from "./src/ui/live";
+import { PHONE_PREVIEW_NOTICE, createLivePhoneController, previewPhoneController } from "./src/ui/live-phone";
+import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
+import type { PhoneConnectionState } from "./src/client/phone-session";
 import {
   accountRows,
   bridgeDetailRows,
@@ -33,6 +36,33 @@ const SCREENS: { id: Screen; label: string }[] = [
   { id: "chats", label: "Chats" },
   { id: "settings", label: "Settings" },
 ];
+
+const PHONE_SCREENS: { id: Screen; label: string }[] = [
+  { id: "bridge", label: "Pair" },
+  { id: "chats", label: "Tasks" },
+  { id: "settings", label: "Account" },
+];
+
+type Role = "mac" | "phone";
+
+/** Maps the phone connection state onto the shared pill tones. */
+function phoneTone(state: PhoneConnectionState): { label: string; tone: ConnectionTone } {
+  switch (state) {
+    case "encrypted":
+      return { label: "End-to-end encrypted", tone: "live" };
+    case "handshaking":
+    case "resolving":
+      return { label: "Secure handshake in progress", tone: "handshake" };
+    case "reconnecting":
+      return { label: "Reconnecting securely", tone: "reconnecting" };
+    case "unpaired":
+      return { label: "Mac offline", tone: "offline" };
+    case "failed":
+      return { label: "Connection failed", tone: "blocked" };
+    default:
+      return { label: "Not paired", tone: "offline" };
+  }
+}
 
 const TONE_CLASS: Record<ConnectionTone, string> = {
   live: "bg-emerald-500/15 text-emerald-600",
@@ -134,6 +164,22 @@ function App() {
     workspaceDir: null,
   });
   const savedFlash = signal<string | null>(null);
+  const role = signal<Role>("mac");
+  const phone = signal<PhoneUiController | null>(null);
+  const phoneSnapshot = signal<PhoneUiSnapshot>({
+    state: "idle",
+    displayName: null,
+    relayUrl: null,
+    sessionId: null,
+    lastError: null,
+    pairingPaste: null,
+  });
+  const phonePaste = signal("");
+  const phoneThreads = signal<ThreadSummary[]>([]);
+  const phoneSelected = signal<{ id: string; title: string; lines: ThreadMessageLine[] } | null>(null);
+  const phonePrompt = signal("");
+  const phoneAccountRows = signal<DetailRow[]>([]);
+  const phoneNotice = signal<string | null>(null);
 
   function refreshSnapshot(): void {
     const active = controller();
@@ -305,6 +351,133 @@ function App() {
       busy.set(false);
     }
   }
+
+  function refreshPhone(): void {
+    const active = phone();
+    if (!active) return;
+    phoneSnapshot.set(active.snapshot());
+  }
+
+  async function refreshPhoneThreads(force = false): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    if (!force && active.snapshot().state !== "encrypted") return;
+    try {
+      phoneThreads.set(await active.listThreads());
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function refreshPhoneAccount(): Promise<void> {
+    const active = phone();
+    if (!active || active.snapshot().state !== "encrypted") return;
+    try {
+      const rows = await active.accountLines();
+      phoneAccountRows.set(rows.map((row) => ({ label: row.label, value: row.value, mono: false, tone: "neutral" as const })));
+    } catch {
+      phoneAccountRows.set(accountRows(null).map((row) => ({ ...row, mono: false, tone: "neutral" as const })));
+    }
+  }
+
+  async function pairWithMac(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    phoneNotice.set(null);
+    try {
+      const result = await active.connect(phonePaste());
+      phoneNotice.set(result.message);
+      refreshPhone();
+      await refreshPhoneThreads();
+      await refreshPhoneAccount();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  function disconnectPhone(): void {
+    const active = phone();
+    if (!active) return;
+    active.disconnect();
+    refreshPhone();
+    phoneThreads.set([]);
+    phoneSelected.set(null);
+    phoneNotice.set("Disconnected from the Mac.");
+  }
+
+  async function openPhoneThread(thread: ThreadSummary): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      const lines = await active.openThread(thread.id);
+      phoneSelected.set({ id: thread.id, title: thread.title, lines });
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function sendPhonePrompt(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    const text = phonePrompt()
+      .trim();
+    if (!text) {
+      phoneNotice.set("Type what Codex should do first.");
+      return;
+    }
+    busy.set(true);
+    try {
+      const turnId = await active.sendPrompt(selected.id, text);
+      if (turnId) lastTurnId.set(turnId);
+      phonePrompt.set("");
+      phoneNotice.set("Sent to Codex.");
+      await openPhoneThread({ id: selected.id, title: selected.title } as ThreadSummary);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function stopPhoneTurn(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    try {
+      await active.interruptTurn(selected.id, lastTurnId() ?? undefined);
+      phoneNotice.set("Stop requested.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  effect(() => {
+    let cancelled = false;
+    void (async () => {
+      const live = await createLivePhoneController();
+      if (cancelled) return;
+      const active = live ?? previewPhoneController();
+      phone.set(active);
+      if (!live) {
+        phoneNotice.set(PHONE_PREVIEW_NOTICE);
+        void refreshPhoneThreads(true);
+      }
+      refreshPhone();
+      active.onStateChange(() => {
+        refreshPhone();
+      });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  });
 
   effect(() => {
     let cancelled = false;
@@ -512,20 +685,178 @@ function App() {
     );
   }
 
+
+  function renderPhone(): JSX.Element {
+    const snapshot = phoneSnapshot();
+    const tone = phoneTone(snapshot.state);
+    if (screen() === "chats") {
+      const selected = phoneSelected();
+      return (
+        <View class="gap-4">
+          {card("Tasks", `${phoneThreads().length} task${phoneThreads().length === 1 ? "" : "s"} on ${snapshot.displayName ?? "the Mac"}`, (
+            <View class="gap-2">
+              {phoneThreads().length === 0 ? (
+                <Text class="text-xs text-muted-foreground">
+                  {snapshot.state === "encrypted" ? "No tasks yet. Start one from Codex on the Mac." : "Pair a Mac to load its tasks."}
+                </Text>
+              ) : null}
+              {phoneThreads().map((thread) => (
+                <View
+                  class="gap-1 rounded-(--radius) border border-border bg-card p-3"
+                  role="button"
+                  accessibilityLabel={thread.title}
+                  onPress={() => void openPhoneThread(thread)}
+                >
+                  <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
+                  <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel}</Text>
+                </View>
+              ))}
+              <View class="flex-row gap-2">
+                <ActionButton label="Refresh tasks" onPress={() => void refreshPhoneThreads()} disabled={busy()} />
+              </View>
+            </View>
+          ))}
+
+          {selected
+            ? card(selected.title, "Read-only mirror of the Mac task.", (
+                <View class="gap-2">
+                  {selected.lines.length === 0 ? (
+                    <Text class="text-xs text-muted-foreground">no readable turns</Text>
+                  ) : null}
+                  {selected.lines.map((line) => (
+                    <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
+                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{line.role}</Text>
+                      <Text class="text-xs text-foreground">{line.text}</Text>
+                    </View>
+                  ))}
+                  <Editor
+                    value={phonePrompt()}
+                    language="plaintext"
+                    lineNumbers={false}
+                    softWrap={true}
+                    placeholder="Ask Codex to do something…"
+                    onChange={(event: { value: string }) => phonePrompt.set(event.value)}
+                  />
+                  <View class="flex-row gap-2">
+                    <ActionButton label="Send to Codex" onPress={() => void sendPhonePrompt()} disabled={busy()} />
+                    <ActionButton label="Stop turn" onPress={() => void stopPhoneTurn()} disabled={busy()} />
+                  </View>
+                </View>
+              ))
+            : null}
+        </View>
+      );
+    }
+
+    if (screen() === "settings") {
+      return (
+        <View class="gap-4">
+          {card("This phone", "Pairing identity and the Mac it trusts.", (
+            <DetailList
+              rows={[
+                { label: "Device", value: phone()?.profileRecord().phoneDeviceId ?? "unknown", mono: true, tone: "neutral" },
+                {
+                  label: "Trusted Mac",
+                  value: phone()?.profileRecord().trustedMac?.displayName ?? "none yet",
+                  mono: false,
+                  tone: phone()?.profileRecord().trustedMac ? "good" : "warn",
+                },
+                { label: "Relay", value: snapshot.relayUrl ?? "not resolved", mono: true, tone: "neutral" },
+                { label: "Session", value: snapshot.sessionId ?? "none", mono: true, tone: "neutral" },
+              ]}
+            />
+          ))}
+
+          {card("ChatGPT account", "Read through the Mac bridge, never on the phone.", (
+            <DetailList rows={phoneAccountRows()} />
+          ))}
+
+          <View class="flex-row gap-2">
+            <ActionButton label="Refresh account" onPress={() => void refreshPhoneAccount()} disabled={busy()} />
+            <ActionButton label="Disconnect" onPress={disconnectPhone} disabled={busy()} />
+          </View>
+        </View>
+      );
+    }
+
+    return (
+      <View class="gap-4">
+        <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card p-4">
+          <View class="flex-1 gap-1">
+            <Text class="text-base font-semibold text-card-foreground">{tone.label}</Text>
+            <Text class="text-xs text-muted-foreground">
+              {snapshot.lastError ?? (snapshot.displayName ? `Paired with ${snapshot.displayName}` : "Paste the payload the Mac shows.")}
+            </Text>
+          </View>
+          <StatusPill label={snapshot.state === "encrypted" ? "Encrypted" : "Waiting"} tone={tone.tone} />
+        </View>
+
+        {card("Pair with a Mac", "Paste the pairing payload shown in Remodex on the Mac.", (
+          <View class="gap-2">
+            <Editor
+              value={phonePaste()}
+              language="plaintext"
+              lineNumbers={false}
+              softWrap={true}
+              placeholder='{"v":2,"relay":"wss://...","sessionId":"..."}'
+              onChange={(event: { value: string }) => phonePaste.set(event.value)}
+            />
+            <View class="flex-row gap-2">
+              <ActionButton label="Pair with Mac" onPress={() => void pairWithMac()} disabled={busy()} />
+              <ActionButton label="Reconnect" onPress={() => void pairWithMac()} disabled={busy()} />
+            </View>
+          </View>
+        ))}
+
+        {card("Trusted Mac", "Reconnects without a fresh payload.", (
+          <DetailList
+            rows={[
+              { label: "Mac", value: snapshot.displayName ?? "none", mono: false, tone: snapshot.displayName ? "good" : "warn" },
+              { label: "Relay", value: snapshot.relayUrl ?? "not resolved", mono: true, tone: "neutral" },
+              { label: "Session", value: snapshot.sessionId ?? "none", mono: true, tone: "neutral" },
+              {
+                label: "Handshake",
+                value: snapshot.state === "encrypted" ? "E2EE established" : snapshot.state,
+                mono: false,
+                tone: snapshot.state === "encrypted" ? "good" : "warn",
+              },
+            ]}
+          />
+        ))}
+
+        {phoneNotice() ? (
+          <View class="rounded-(--radius) border border-border bg-muted p-3">
+            <Text class="text-xs text-muted-foreground">{phoneNotice()}</Text>
+          </View>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <View class="flex-1 gap-4 bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
       <View class="flex-row items-center justify-between gap-3 px-4 pt-4">
         <View class="gap-0.5">
           <Text class="text-lg font-semibold text-foreground">Remodex</Text>
           <Text class="text-[11px] text-muted-foreground">
-            {controller() ? (controller()!.live ? "Bridge running on this Mac" : "Preview") : "Starting…"}
+            {role() === "mac"
+              ? (controller() ? (controller()!.live ? "Bridge running on this Mac" : "Preview") : "Starting…")
+              : (phoneSnapshot().state === "encrypted" ? "Phone mirroring a Mac" : "Phone client")}
           </Text>
         </View>
-        <StatusPill label={summary().label} tone={summary().tone} />
+        <StatusPill
+          label={role() === "mac" ? summary().label : phoneTone(phoneSnapshot().state).label}
+          tone={role() === "mac" ? summary().tone : phoneTone(phoneSnapshot().state).tone}
+        />
       </View>
 
       <View class="flex-row gap-2 px-4">
-        {SCREENS.map((entry) => (
+        <NavButton label="This Mac" active={role() === "mac"} onPress={() => role.set("mac")} />
+        <NavButton label="This iPhone" active={role() === "phone"} onPress={() => role.set("phone")} />
+      </View>
+
+      <View class="flex-row gap-2 px-4">
+        {(role() === "mac" ? SCREENS : PHONE_SCREENS).map((entry) => (
           <NavButton
             label={entry.label}
             active={screen() === entry.id}
@@ -536,14 +867,15 @@ function App() {
 
       <Scroll class="flex-1 px-4 pb-4">
         <View class="gap-3">
-          {notice() ? (
+          {role() === "mac" && notice() ? (
             <View class="rounded-(--radius) border border-border bg-muted p-3">
               <Text class="text-xs text-muted-foreground">{notice()}</Text>
             </View>
           ) : null}
-          {screen() === "bridge" ? renderBridge() : null}
-          {screen() === "chats" ? renderChats() : null}
-          {screen() === "settings" ? renderSettings() : null}
+          {role() === "mac" && screen() === "bridge" ? renderBridge() : null}
+          {role() === "mac" && screen() === "chats" ? renderChats() : null}
+          {role() === "mac" && screen() === "settings" ? renderSettings() : null}
+          {role() === "phone" ? renderPhone() : null}
         </View>
       </Scroll>
     </View>

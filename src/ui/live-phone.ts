@@ -1,0 +1,113 @@
+// Desktop wiring for the phone role: persisted profile, real relay socket and
+// real HTTP resolve. Falls back to a deterministic preview in capability-less
+// hosts (tests, web) exactly like the Mac-side controller does.
+
+import { exists, mkdir, readFile, writeFile } from "fs/promises";
+import {
+  createFetchHttpPost,
+  createNshRelayConnector,
+  desktopDataDir,
+} from "../bridge/desktop";
+import { createTextProfileStore } from "../client/profile";
+import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
+import { createPhoneController, createPhoneProfile } from "./phone-controller";
+
+export const PHONE_PREVIEW_NOTICE =
+  "This build has no relay or Codex capabilities, so the phone view is a preview; pair it from a desktop build to control a Mac.";
+
+const PROFILE_FILE = "phone-profile.json";
+
+/** Builds the live phone controller, or null when the host cannot run it. */
+export async function createLivePhoneController(): Promise<PhoneUiController | null> {
+  try {
+    const dataDir = desktopDataDir();
+    const file = `${dataDir}/${PROFILE_FILE}`;
+    const store = createTextProfileStore(
+      async () => {
+        if (!(await exists(file))) return null;
+        return await readFile(file, "utf8");
+      },
+      async (text) => {
+        await mkdir(dataDir, { recursive: true }).catch(() => undefined);
+        await writeFile(file, text);
+      },
+    );
+    const profile = await createPhoneProfile(store);
+    return createPhoneController({
+      profile,
+      store,
+      connector: createNshRelayConnector(),
+      post: createFetchHttpPost(),
+      reconnect: true,
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Deterministic controller used by previews and headless UI tests. */
+export function previewPhoneController(): PhoneUiController {
+  let linked = false;
+  let snapshot: PhoneUiSnapshot = {
+    state: "idle",
+    displayName: "Studio Mac (preview)",
+    relayUrl: "wss://relay.remodex.dev",
+    sessionId: "preview-session",
+    lastError: null,
+    pairingPaste: null,
+  };
+  const sample = [
+    {
+      id: "preview-thread-1",
+      title: "Fix the flaky handshake test",
+      preview: "The phone reconnects after the Mac restarts",
+      cwd: "~/code/remodex",
+      updatedAt: null,
+      updatedLabel: "preview",
+    },
+    {
+      id: "preview-thread-2",
+      title: "Draft the release notes",
+      preview: "Summarize the Rust core extraction",
+      cwd: "~/code/remodex",
+      updatedAt: null,
+      updatedLabel: "preview",
+    },
+  ];
+  return {
+    snapshot: () => snapshot,
+    refresh: () => undefined,
+    connect: async () => {
+      snapshot = { ...snapshot, lastError: PHONE_PREVIEW_NOTICE };
+      return { ok: false, message: PHONE_PREVIEW_NOTICE };
+    },
+    disconnect: () => {
+      linked = false;
+      snapshot = { ...snapshot, state: "idle" };
+    },
+    listThreads: async () => sample,
+    openThread: async (threadId) => {
+      const thread = sample.find((item) => item.id === threadId);
+      return [
+        { id: `${threadId}-1`, role: "user", text: thread ? thread.preview : "Preview task" },
+        { id: `${threadId}-2`, role: "assistant", text: "This task has no live turns in preview mode." },
+      ];
+    },
+    sendPrompt: async () => {
+      linked = true;
+      return "preview-turn";
+    },
+    interruptTurn: async () => undefined,
+    accountLines: async () => [
+      { label: "ChatGPT", value: linked ? "Signed in" : "Not signed in" },
+      { label: "Transport", value: "preview" },
+    ],
+    onStateChange: () => undefined,
+    profileRecord: () => ({
+      phoneDeviceId: "dev_preview_phone",
+      stored: { kind: "identity", x: "", d: "" },
+      trustedMac: { macDeviceId: "dev_preview_mac", relayUrl: "wss://relay.remodex.dev", displayName: "Studio Mac (preview)" },
+    }),
+    stop: () => undefined,
+  };
+}

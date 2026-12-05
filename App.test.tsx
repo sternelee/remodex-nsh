@@ -62,3 +62,46 @@ test("asks for a prompt before sending an empty turn", async () => {
   expect(app.texts()).toContain("Stop turn");
   expect(app.texts()).toContain("New task");
 });
+test("switches to the phone role and pairs with a Mac", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.waitUntil(() => app.texts().some((text) => text === "Pair with a Mac"));
+  const texts = app.texts();
+  expect(texts).toContain("Pair with a Mac");
+  expect(texts).toContain("Trusted Mac");
+  expect(texts).toContain("Reconnect");
+  expect(texts).toContain("Pair");
+  expect(texts).toContain("Tasks");
+  expect(texts).toContain("Account");
+});
+
+test("phone tasks screen lists the preview tasks and its prompt box", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+  expect(app.texts()).toContain("Fix the flaky handshake test");
+
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Send to Codex"));
+  expect(app.texts()).toContain("USER");
+  expect(app.texts()).toContain("ASSISTANT");
+  expect(app.texts()).toContain("Stop turn");
+});
+
+test("phone account screen shows the pairing identity", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Account");
+  await app.waitUntil(() => app.texts().some((text) => text === "Disconnect"));
+  const texts = app.texts();
+  expect(texts).toContain("This phone");
+  expect(texts).toContain("Device");
+  expect(texts).toContain("Trusted Mac");
+});

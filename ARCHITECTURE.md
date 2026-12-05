@@ -28,9 +28,14 @@
    │ src/bridge/workspace.ts  workspace/readFile, workspace/readImage            │
    │ src/codex/app-server.ts  JSON-RPC peer over the app-server stdio transport  │
    │ src/codex/transport.ts   launch plans, JSONL framing, spawn fallbacks       │
-   │ src/ui/* + App.tsx       Mac window: pairing, tasks, composer, settings     │
+   │ src/ui/* + App.tsx       one window, two roles: Mac bridge and iPhone client│
    └─────────────────────────────────────────────────────────────────────────────┘
 ```
+
+Both roles live in the same nsh app. `role = "mac"` runs the bridge (pairing payload,
+relay, E2EE, Codex child process); `role = "phone"` runs the client against a Mac. The phone
+role shares the exact protocol code, so a phone built from this repository can drive a bridge
+built from this repository, or the original Node bridge, interchangeably.
 
 ## End-to-end flow
 
@@ -114,6 +119,23 @@ close code (`4001 mac_replaced`, `4002 session_unavailable`, `4003 phone_replace
 `4004 mac_absence_buffer_full`) and reconnects on the 1 s → 3 s ladder (max 10 attempts) unless the
 code means "someone else owns this session". Send calls made while offline queue and flush on open.
 
+## Phone role (`src/client`)
+
+- `phone-session.ts` — resolves the Mac (pasted payload, or `POST /v1/trusted/session/resolve`
+  with a signed transcript), connects to the relay as `iphone`, runs `clientHello` →
+  `serverHello` (signature verified against the Mac identity key) → `clientAuth` →
+  `secureReady`, then sends `resumeState` and pumps decrypted envelopes into a JSON-RPC peer.
+  It exposes `initialize`, `listThreads`, `readThread`, `startTurn`, `interruptTurn` and
+  `accountStatus`, plus state/notification subscriptions and the same relay close-code
+  semantics as the Mac role (1 s → 3 s backoff, 10 attempts).
+- `profile.ts` — the persisted phone identity (`dev_…` + Ed25519 key pair) and the trusted Mac
+  record; a JSON file in `${dataDir}/phone-profile.json` on the desktop.
+- `memory-relay.ts` — an in-process relay used by tests and previews. It reproduces the
+  production rules that matter: a phone connecting with no Mac gets `4002`, a second Mac
+  replaces the first (`4001`), a second phone replaces the first (`4003`).
+- `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account) and
+  `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the "This iPhone" switch.
+
 ## Testing strategy
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
@@ -122,7 +144,12 @@ code means "someone else owns this session". Send calls made while offline queue
   handshake + routing session with fake relay socket, fake clock and fake git.
 - **Protocol truth** comes from `tools/interop-harness.mjs`, which drives the original Node bridge
   and the nsh implementation against each other in one process.
-- **UI** is exercised through `nsh/test`'s accessibility tree (`open`, `press`, `waitUntil`).
+- **Both roles end to end**: `tests/phone-session.test.ts` and `tests/phone-controller.test.ts`
+  pair a real `PhoneSession` against a real `BridgeSession` over the in-process relay, with a
+  fake Codex app-server, and assert the handshake, `initialize` gating, task reads, prompts and
+  notifications.
+- **UI** is exercised through `nsh/test`'s accessibility tree (`open`, `press`, `waitUntil`),
+  including switching into the phone role.
 
 ## Bridge-owned methods (executed on the Mac, never forwarded to Codex),
 
