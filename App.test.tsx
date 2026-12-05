@@ -1,8 +1,19 @@
 import { expect, open, test } from "nsh/test";
 
-test("shows the bridge status and pairing controls", async () => {
+/**
+ * The headless test host reports `ios`, so the app starts in its phone role there. The Mac
+ * bridge screens are one press away ("This Mac"); the phone tests below use the default.
+ */
+async function openMac() {
   const app = await open("./App.tsx");
-  expect(app.texts()).toContain("Remodex");
+  await app.waitUntil(() => app.texts().some((text) => text === "This Mac"));
+  app.press("This Mac");
+  await app.waitUntil(() => app.texts().some((text) => text === "Copy pairing payload"));
+  return app;
+}
+
+test("shows the bridge status and pairing controls", async () => {
+  const app = await openMac();
 
   await app.waitUntil(() => app.texts().some((text) => text === "Copy pairing payload"));
   const texts = app.texts();
@@ -14,7 +25,7 @@ test("shows the bridge status and pairing controls", async () => {
 });
 
 test("lists the tasks reported by the runtime", async () => {
-  const app = await open("./App.tsx");
+  const app = await openMac();
   await app.waitUntil(() => app.texts().some((text) => text === "Chats"));
 
   await app.press("Chats");
@@ -28,7 +39,7 @@ test("lists the tasks reported by the runtime", async () => {
 });
 
 test("edits the relay endpoint and reports the identity", async () => {
-  const app = await open("./App.tsx");
+  const app = await openMac();
   await app.waitUntil(() => app.texts().some((text) => text === "Settings"));
 
   await app.press("Settings");
@@ -40,7 +51,7 @@ test("edits the relay endpoint and reports the identity", async () => {
 });
 
 test("opens the security section before pairing", async () => {
-  const app = await open("./App.tsx");
+  const app = await openMac();
   await app.waitUntil(() => app.texts().some((text) => text === "Bridge"));
 
   await app.press("Bridge");
@@ -49,7 +60,7 @@ test("opens the security section before pairing", async () => {
 });
 
 test("asks for a prompt before sending an empty turn", async () => {
-  const app = await open("./App.tsx");
+  const app = await openMac();
   await app.waitUntil(() => app.texts().some((text) => text === "Chats"));
 
   await app.press("Chats");
@@ -110,7 +121,7 @@ test("phone account screen shows the pairing identity", async () => {
 });
 
 test("the tools screen exposes git, pets, voice and push actions", async () => {
-  const app = await open("./App.tsx");
+  const app = await openMac();
   app.press("Tools");
   await app.waitUntil(() => app.texts().some((text) => text.includes("Git status")));
   const texts = app.texts().join("\n");

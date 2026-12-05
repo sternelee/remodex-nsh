@@ -45,7 +45,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **256 passed / 0 failed** across 27 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **258 passed / 0 failed** across 28 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -86,6 +86,24 @@ Everything the original bridge exposes is either implemented here or listed belo
 7. **OpenCode runtime** — `src/bridge/opencode.ts`: `opencode serve` lifecycle, `opencode:` thread
    ids, model catalogue, session listing, turn start. Requires the `opencode` binary to be installed.
 
+## Verification performed
+
+| Check | Command | Result |
+| --- | --- | --- |
+| nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
+| nsh test suite | `nsh test` | 258 passed / 0 failed, 28 files (6 consecutive runs) |
+| nsh bundle | `nsh build` | 425 KB JS + 1.1 MB bytecode |
+| Rust wire core | `cargo test` in `ext/remodex-native` | 8 passed |
+| Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
+| Byte-level interop with the shipping bridge | `node --experimental-strip-types tools/interop-harness.mjs` | passed |
+| Live end-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | passed: Rust relay + real `codex app-server` + nsh bridge + phone, trusted resolve, **bridge restart from the saved trusted map** |
+| iOS simulator | `nsh run --target ios` | Rust crate + App.tsx + iOS host build, "iPhone 17 Pro Max connected" |
+
+Not executable in this environment, and therefore not claimed as verified: APNs delivery (needs
+`REMODEX_APNS_*` credentials and a real device token), camera capture (nsh has no camera API —
+photo-library picking is wired and granted), StoreKit/widget surfaces, and a second physical
+iPhone talking to a second physical Mac.
+
 ## Capabilities (why the window may show a preview)
 
 `nsh.json` declares what the bridge may touch:
@@ -93,9 +111,10 @@ Everything the original bridge exposes is either implemented here or listed belo
 ```json
 {
   "capabilities": {
-    "fs": { "read": ["${homeDir}", "${dataDir}"], "write": ["${dataDir}"] },
-    "process": { "execute": ["codex", "git", "gh", "echo"], "env": ["HOME", "PATH", "USERPROFILE", "SystemRoot"] },
-    "network": { "hosts": ["relay.remodex.dev", "*.remodex.dev", "localhost"], "sockets": ["127.0.0.1:9001"] }
+    "fs": { "read": ["${homeDir}", "${dataDir}"], "write": ["${homeDir}", "${dataDir}"] },
+    "process": { "execute": ["codex", "git", "gh", "echo", "zsh", "sh", "opencode", "caffeinate", "open", "launchctl", "which"], "env": ["HOME", "PATH", "USERPROFILE", "SystemRoot"] },
+    "network": { "hosts": ["relay.remodex.dev", "*.remodex.dev", "localhost", "127.0.0.1", "chatgpt.com"], "sockets": ["127.0.0.1:9001"] },
+    "picker": true, "clipboard": true, "openUrl": true
   }
 }
 ```
@@ -116,6 +135,20 @@ Rust AES-256-GCM over Rust-derived HKDF keys. WebCrypto stays as the reference i
 two backends to be byte-identical. Long-lived Ed25519 identity keys and X25519 agreement use
 the host's WebCrypto because nsh exposes keys through that API; everything after the key
 exchange is Rust.
+
+Write access is granted for `${homeDir}` on purpose: `project/createDirectory`,
+`project/createRootlessChatRoot` (`~/Documents/Codex`), managed worktrees
+(`~/.remodex/worktrees`) and the LaunchAgent (`~/Library/LaunchAgents`) all live there, and the
+LaunchAgent's `ProgramArguments` point at the nsh binary resolved with `which nsh`
+(`resolveNshBinary`), not a hard-coded path.
+
+`picker`, `clipboard` and `openUrl` are granted so "Attach from library", "Copy pairing payload"
+and "Continue on desktop" work; without them the window still runs but those actions report why.
+
+Trusted phones are written to `${dataDir}/trusted-phones.json` on every trust change, so a
+restarted bridge accepts trusted reconnects: `tests/trusted-reconnect.test.ts` pairs against one
+bridge, stops it, starts a second bridge from the saved store, and requires the phone to reach
+`encrypted`.
 
 `process`, `websocket` and `fetch` are **host** capabilities: absent under `nsh test` (headless) and
 not exposed on every host (iOS ships the UI host without them). That is why the relay socket and the
@@ -144,7 +177,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # iOS Simulator host (verified: builds + connects)
 nsh run --target web
 
-nsh test                # 256 tests, headless, no capabilities needed
+nsh test                # 258 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787

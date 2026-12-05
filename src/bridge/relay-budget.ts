@@ -292,26 +292,50 @@ export function trimThreadPayloadForRelay(
   }
 
   const turns = thread.turns;
-  let trimmedTurns = turns.length > recentTurnTarget ? turns.slice(-recentTurnTarget) : turns.slice();
-  while (trimmedTurns.length > 1) {
-    if (trimmedTurns.length === turns.length) trimmedTurns = trimmedTurns.slice(1);
+  // Binary search the smallest window of turns that fits, instead of re-encoding the
+  // whole payload once per dropped turn (that turned a 4 MiB thread into seconds).
+  const encodeKeeping = (keep: number): string | null => {
+    const window = turns.slice(turns.length - keep);
     const candidate = buildRelayHistoryCompactedThread(
       thread,
-      buildRelayCompactedHistoryTurns(turns, trimmedTurns, preOmittedTurnCount, null),
-      preOmittedTurnCount + Math.max(0, turns.length - trimmedTurns.length),
-      trimmedTurns.length,
+      buildRelayCompactedHistoryTurns(turns, window, preOmittedTurnCount, null),
+      preOmittedTurnCount + Math.max(0, turns.length - keep),
+      keep,
     );
-    encoded = encodeRelayThreadPayload(parsed, candidate);
-    if (encoded !== null && utf8ByteLength(encoded) <= softLimitBytes) {
-      return {
-        payload: encoded,
-        omittedTurnCount: preOmittedTurnCount + Math.max(0, turns.length - trimmedTurns.length),
-        keptTurnCount: trimmedTurns.length,
-      };
+    const out = encodeRelayThreadPayload(parsed, candidate);
+    return out !== null && utf8ByteLength(out) <= softLimitBytes ? out : null;
+  };
+  const startKeep = Math.min(turns.length, Math.max(1, recentTurnTarget));
+  let bestPayload: string | null = null;
+  let bestKeep = 0;
+  let low = 1;
+  let high = startKeep;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const out = encodeKeeping(mid);
+    if (out !== null) {
+      bestPayload = out;
+      bestKeep = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
     }
-    workingThread = candidate;
-    trimmedTurns = trimmedTurns.slice(1);
   }
+  if (bestPayload !== null && bestKeep > 0) {
+    return {
+      payload: bestPayload,
+      omittedTurnCount: preOmittedTurnCount + Math.max(0, turns.length - bestKeep),
+      keptTurnCount: bestKeep,
+    };
+  }
+
+  let trimmedTurns = turns.slice(turns.length - 1);
+  workingThread = buildRelayHistoryCompactedThread(
+    thread,
+    buildRelayCompactedHistoryTurns(turns, trimmedTurns, preOmittedTurnCount, null),
+    preOmittedTurnCount + Math.max(0, turns.length - 1),
+    1,
+  );
 
   const newestTurn = trimmedTurns[0];
   if (!isRecord(newestTurn) || !Array.isArray(newestTurn.items)) {

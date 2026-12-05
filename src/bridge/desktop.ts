@@ -175,6 +175,17 @@ export async function saveTrustedPhones(
 }
 
 /** `websocket.connect` behind the relay client's connector shape. */
+export async function resolveNshBinary(homeDir: string): Promise<string> {
+  try {
+    const result = await process.run("which", ["nsh"]);
+    const found = String(result.stdout ?? "").trim().split("\n")[0];
+    if (found) return found;
+  } catch {
+    // `which` is not granted or `nsh` is not on PATH: use the per-user install below.
+  }
+  return joinPath(homeDir, ".local", "bin", "nsh");
+}
+
 export function createNshRelayConnector(): RelayConnector {
   return async (url: string, headers: Record<string, string>): Promise<RelaySocketLike> => {
     const connection = await connect(url, { headers });
@@ -970,7 +981,7 @@ export async function startDesktopBridge(options: {
   });
   const launchAgent = createLaunchAgentOperations({
     homeDir,
-    programPath: "/usr/local/bin/nsh",
+    programPath: await resolveNshBinary(homeDir),
     programArguments: ["run", "--target", "macos"],
     environment: { REMODEX_SESSION_ID: settings.sessionId },
     runner: {
@@ -997,6 +1008,10 @@ export async function startDesktopBridge(options: {
     codex: codex.io,
     connector: createNativeRelayConnector(),
     trustedPhones,
+    onTrustedPhoneSaved: (phoneDeviceId: string, publicKey: string) => {
+      // Persist on every trust change: a restarted bridge must accept trusted reconnects.
+      void saveTrustedPhones(dataDir, { ...trustedPhones.all(), [phoneDeviceId]: publicKey });
+    },
     notificationSecret,
     onCodexOutbound: (raw) => {
       pushTracker.handleOutbound(raw);

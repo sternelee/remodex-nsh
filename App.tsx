@@ -1,4 +1,4 @@
-import { Clipboard, Picker, Scroll, Text, View, effect, mount, signal } from "nsh";
+import { Clipboard, Picker, Scroll, Text, View, effect, mount, platform, signal } from "nsh";
 import { Button, DiffView, Editor, Select } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
@@ -187,7 +187,8 @@ function App() {
     workspaceDir: null,
   });
   const savedFlash = signal<string | null>(null);
-  const role = signal<Role>("mac");
+  const hostIsMobile = platform.name === "ios" || platform.name === "android";
+  const role = signal<Role>(hostIsMobile ? "phone" : "mac");
   const phone = signal<PhoneUiController | null>(null);
   const phoneSnapshot = signal<PhoneUiSnapshot>({
     state: "idle",

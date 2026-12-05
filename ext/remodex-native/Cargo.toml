@@ -8,7 +8,6 @@ publish = false
 
 [dependencies]
 nsh-core = "0.8.1"
-nsh-base = "0.8.1"
 base64 = "0.22"
 hex = "0.4"
 sha2 = "0.10"

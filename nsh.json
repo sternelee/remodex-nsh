@@ -10,6 +10,7 @@
         "${dataDir}"
       ],
       "write": [
+        "${homeDir}",
         "${dataDir}"
       ]
     },
@@ -24,6 +25,7 @@
         "open",
         "opencode",
         "sh",
+        "which",
         "zsh"
       ],
       "env": [
@@ -44,7 +46,10 @@
       "sockets": [
         "127.0.0.1:9001"
       ]
-    }
+    },
+    "picker": true,
+    "clipboard": true,
+    "openUrl": true
   },
   "dependencies": {
     "remodex-native": {

@@ -52,6 +52,8 @@ export interface BridgeSessionOptions {
   connector: RelayConnector;
   secure?: MacSecureTransport;
   trustedPhones?: TrustedPhoneStore;
+  /** Called when a phone is trusted, so the host can persist it (reconnects survive a restart). */
+  onTrustedPhoneSaved?: (phoneDeviceId: string, publicKey: string) => void;
   /** Secret the relay checks before accepting APNs pushes for this session. */
   notificationSecret?: string;
   /** Observes every frame Codex produces, before it is relayed (push tracking). */
@@ -134,6 +136,7 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
           pairingExpiresAt,
         }),
       );
+      options.onTrustedPhoneSaved?.(phoneDeviceId, publicKey);
     },
   });
 

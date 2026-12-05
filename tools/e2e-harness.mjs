@@ -17,6 +17,8 @@
 import * as nodeCrypto from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import path from "node:path";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import process from "node:process";
 
 const webcrypto = nodeCrypto.webcrypto;
@@ -363,6 +365,58 @@ try {
     threadsAfterReconnect !== null && threadsAfterReconnect !== undefined,
     JSON.stringify(threadsAfterReconnect)?.slice(0, 120),
   );
+
+  // Restart fidelity: persist the trusted phone map the way the desktop host does, throw the
+  // bridge away, and require a brand new bridge process (new replay epoch, new sockets) to
+  // accept the same phone from the saved file.
+  const savedTrusted = JSON.stringify(secondBridge.secure.trustedPhoneKeys());
+  const trustedStorePath = path.join(tmpdir(), `remodex-trusted-${process.pid}.json`);
+  writeFileSync(trustedStorePath, savedTrusted, "utf8");
+  secondBridge.stop();
+  await sleep(300);
+  const reloadedTrusted = JSON.parse(readFileSync(trustedStorePath, "utf8"));
+  const restartedSessionId = "e2e-session-03";
+  const restartedBridge = createBridgeSession({
+    sessionId: restartedSessionId,
+    relayUrl: wsBase,
+    displayName: "Studio Mac",
+    identity: macIdentity.identity,
+    trustedPhones: new MemoryTrustedPhoneStore(reloadedTrusted),
+    codex: codex ? codex.io : { send: () => {}, onMessage: () => {} },
+    connector: connectorFor("mac3"),
+    account: { readStatus: async () => null },
+    onTrustedPhoneSaved: (phoneDeviceId, publicKey) => {
+      writeFileSync(
+        trustedStorePath,
+        JSON.stringify({ ...reloadedTrusted, [phoneDeviceId]: publicKey }),
+        "utf8",
+      );
+    },
+  });
+  sessions.push(restartedBridge);
+  restartedBridge.start();
+  await waitFor(
+    () => restartedBridge.status().connectionStatus === "connected",
+    5000,
+    "restarted bridge relay connection",
+  );
+  await sleep(150);
+  const phone3 = createPhoneSession({
+    trusted: { macDeviceId: macIdentity.identity.deviceId, relayUrl: httpBase, post },
+    identity: phoneIdentity.identity,
+    phoneDeviceId: phoneIdentity.identity.deviceId,
+    relayUrl: wsBase,
+    connector: connectorFor("phone3"),
+  });
+  sessions.push(phone3);
+  phone3.start();
+  await waitFor(() => phone3.state() === "encrypted", 15000, "restarted bridge trusted reconnect");
+  check(
+    "a restarted bridge accepts the phone from the saved trusted map",
+    phone3.state() === "encrypted" && phone3.sessionId() === restartedSessionId,
+    `${phone3.state()} ${phone3.sessionId()}`,
+  );
+  rmSync(trustedStorePath, { force: true });
 
   // A fresh (untrusted) phone must be refused by the relay's resolve endpoint.
   const strangerIdentity = await generateDeviceIdentity("phone_e2e");
