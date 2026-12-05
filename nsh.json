@@ -1,0 +1,41 @@
+{
+  "name": "remodex",
+  "id": "dev.remodex.bridge",
+  "version": "4.0.0",
+  "build": 1,
+  "capabilities": {
+    "fs": {
+      "read": [
+        "${homeDir}",
+        "${dataDir}"
+      ],
+      "write": [
+        "${dataDir}"
+      ]
+    },
+    "process": {
+      "execute": [
+        "codex",
+        "git",
+        "echo"
+      ],
+      "env": [
+        "HOME",
+        "PATH",
+        "USERPROFILE",
+        "SystemRoot"
+      ]
+    },
+    "network": {
+      "hosts": [
+        "relay.remodex.dev",
+        "*.remodex.dev",
+        "localhost",
+        "127.0.0.1"
+      ],
+      "sockets": [
+        "127.0.0.1:9001"
+      ]
+    }
+  }
+}

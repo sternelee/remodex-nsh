@@ -1,0 +1,64 @@
+import { expect, open, test } from "nsh/test";
+
+test("shows the bridge status and pairing controls", async () => {
+  const app = await open("./App.tsx");
+  expect(app.texts()).toContain("Remodex");
+
+  await app.waitUntil(() => app.texts().some((text) => text === "Copy pairing payload"));
+  const texts = app.texts();
+  expect(texts).toContain("Bridge");
+  expect(texts).toContain("Chats");
+  expect(texts).toContain("Settings");
+  expect(texts).toContain("This Mac");
+  expect(texts).toContain("Activity");
+});
+
+test("lists the tasks reported by the runtime", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "Chats"));
+
+  await app.press("Chats");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("tasks")));
+  const texts = app.texts();
+  expect(texts).toContain("Refactor the secure transport");
+  expect(texts).toContain("Refresh");
+
+  await app.press("Refactor the secure transport");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("no readable turns")));
+});
+
+test("edits the relay endpoint and reports the identity", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "Settings"));
+
+  await app.press("Settings");
+  await app.waitUntil(() => app.texts().some((text) => text === "Save settings"));
+  const texts = app.texts();
+  expect(texts).toContain("wss://relay.remodex.dev");
+  expect(texts).toContain("Save settings");
+  expect(texts).toContain("Restart bridge");
+});
+
+test("opens the security section before pairing", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "Bridge"));
+
+  await app.press("Bridge");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Preview")));
+  expect(app.texts().some((text) => text.includes("pairing payload"))).toBe(true);
+});
+
+test("asks for a prompt before sending an empty turn", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "Chats"));
+
+  await app.press("Chats");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("tasks")));
+  await app.press("Refactor the secure transport");
+  await app.waitUntil(() => app.texts().some((text) => text === "Send to Codex"));
+
+  await app.press("Send to Codex");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Type what Codex should do first.")));
+  expect(app.texts()).toContain("Stop turn");
+  expect(app.texts()).toContain("New task");
+});

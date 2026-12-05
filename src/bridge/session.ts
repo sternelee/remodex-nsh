@@ -1,0 +1,384 @@
+// Bridge session orchestration: relay socket <-> E2EE transport <-> Codex app-server.
+// This is the nsh equivalent of phodex-bridge/src/bridge.js wiring, with the
+// socket, clock and Codex runtime injected so it is testable headless.
+
+import { MacSecureTransport, MemoryTrustedPhoneStore } from "../secure/mac";
+import type { TrustedPhoneStore } from "../secure/mac";
+import { createRelayClient } from "../relay/client";
+import type { RelayConnector, RelayStatus } from "../relay/client";
+import type { MacRelayRegistration } from "../relay/registration";
+import { classifyRelayClose, shouldReconnectAfterClose } from "../relay/url";
+import type { RelayCloseReason } from "../relay/url";
+import type { IdentityWithKey } from "../secure/keys";
+import {
+  createBridgeRouter,
+  isRecord,
+  parseBridgeMessage,
+} from "./router";
+import type { AccountStatusReader, BridgeInitializeController, BridgeRouter } from "./router";
+import type { AnyRecord } from "./router";
+import { createBridgeStatusPublisher } from "./status";
+import type { BridgeStatus } from "./status";
+import { fitRelayPayload } from "./relay-budget";
+import { randomId } from "../core/encoding";
+import type { JsonValue } from "../core/json";
+
+/** Bridge release version reported to the phone and used for compatibility gates. */
+export const BRIDGE_VERSION = "4.0.0";
+import type { BridgeHandler } from "./router";
+
+export interface BridgeCodexIo {
+  /** Writes a raw JSON-RPC line to the app-server stdin. */
+  send(text: string): void;
+  /** Registers the stdout line handler. */
+  onMessage(handler: (raw: string) => void): void;
+  /** Registers transport failure/exit reporting. */
+  onFailure?(handler: (message: string) => void): void;
+}
+
+/** Receives one thread's settings update from the phone. */
+export type ThreadSettingsSink = (threadId: string, settings: AnyRecord) => Promise<unknown>;
+
+export interface BridgeSessionOptions {
+  sessionId: string;
+  relayUrl: string;
+  displayName: string;
+  identity: IdentityWithKey;
+  /** Pairing expiry in epoch milliseconds; defaults to now + 5 minutes. */
+  pairingExpiresAt?: number;
+  codex: BridgeCodexIo;
+  connector: RelayConnector;
+  secure?: MacSecureTransport;
+  trustedPhones?: TrustedPhoneStore;
+  account: AccountStatusReader;
+  /** Persists a phone-driven runtime-settings change for one thread. */
+  commitThreadSettings?: ThreadSettingsSink;
+  /** Sends the change to Codex first, then persists it. */
+  forwardThreadSettingsUpdate?: ThreadSettingsSink;
+  now?: () => number;
+  bridgeVersion?: string;
+  startWarm?: boolean;
+  extraHandlers?: BridgeHandler[];
+  onStatus?: (status: BridgeStatus) => void;
+  onSecureError?: (code: string, message: string) => void;
+  onPhoneMessage?: (raw: string) => void;
+  /** Reports the connected client kind (iphone / android / mac). */
+  onClientDeviceKind?: (kind: string | null) => void;
+  /** Reports the phone app version seen in `initialize`. */
+  onPhoneAppVersion?: (version: string | null) => void;
+  /** Reports the compatibility warning text when a phone app update is required. */
+  onCompatibilityWarning?: (message: string) => void;
+  initializeController?: BridgeInitializeController;
+}
+
+export interface BridgeSession {
+  readonly router: BridgeRouter;
+  readonly secure: MacSecureTransport;
+  pairingPayloadText(): string;
+  start(): void;
+  stop(): void;
+  status(): BridgeStatus;
+  /** Test hook: deliver a raw relay frame as if it came from the phone. */
+  handleRelayFrame(raw: string): Promise<void>;
+  sendToPhone(text: string): Promise<void>;
+  isEncrypted(): boolean;
+  /** Pushes a bridge-originated notification (e.g. runtime settings) to the phone. */
+  notifyPhone(method: string, params?: JsonValue): void;
+  /** Waits for every queued phone write to be encrypted and relayed. */
+  settle(): Promise<void>;
+  /**
+   * Issues a bridge-owned request to the Codex app-server, for local UI work
+   * (thread lists, account status) that must not wait on a phone round-trip.
+   */
+  codexRequest(method: string, params?: unknown, options?: { timeoutMs?: number }): Promise<JsonValue>;
+}
+
+export function createBridgeSession(options: BridgeSessionOptions): BridgeSession {
+  const now = options.now ?? (() => Date.now());
+  const pairingExpiresAt = options.pairingExpiresAt ?? now() + 5 * 60 * 1000;
+  const trustedPhones = options.trustedPhones ?? new MemoryTrustedPhoneStore();
+  const secure = options.secure ?? new MacSecureTransport({
+    sessionId: options.sessionId,
+    macDeviceId: options.identity.deviceId,
+    identity: options.identity,
+    displayName: options.displayName,
+    relayUrl: options.relayUrl,
+    now,
+    pairingExpiresAt,
+    trustedPhones,
+  });
+
+  const statusPublisher = createBridgeStatusPublisher({
+    now,
+    onBridgeStatus: (snapshot) => options.onStatus?.(snapshot),
+  });
+
+  let connectionStatus: "idle" | "connected" | "disconnected" = "idle";
+  let lastError: string | null = null;
+  let relayStatus: RelayStatus = "idle";
+  let lastRelayActivityAt = 0;
+  let phoneDeviceId: string | null = null;
+
+  const router = createBridgeRouter({
+    bridgeVersion: options.bridgeVersion ?? BRIDGE_VERSION,
+    send: (text) => sendToPhone(text),
+    track: (work) => {
+      pendingWork.add(work);
+      void work.then(() => pendingWork.delete(work), () => pendingWork.delete(work));
+    },
+    forwardToCodex: (raw) => {
+      options.codex.send(raw);
+    },
+    account: options.account,
+    now,
+    extraHandlers: options.extraHandlers,
+    startWarm: options.startWarm,
+    initializeController: options.initializeController,
+    onClientDeviceKind: options.onClientDeviceKind,
+    onPhoneAppVersion: options.onPhoneAppVersion,
+    onCompatibilityWarning: options.onCompatibilityWarning,
+    commitThreadSettings: options.commitThreadSettings,
+    forwardThreadSettingsUpdate: options.forwardThreadSettingsUpdate,
+  });
+
+  const registration: MacRelayRegistration = {
+    sessionId: options.sessionId,
+    macDeviceId: options.identity.deviceId,
+    macIdentityPublicKey: options.identity.publicKeyB64,
+    displayName: options.displayName,
+    pairingVersion: 2,
+    pairingExpiresAt,
+  };
+
+  const relay = createRelayClient({
+    relayUrl: options.relayUrl,
+    sessionId: options.sessionId,
+    role: "mac",
+    registration,
+    connector: options.connector,
+    onOpen: () => {
+      connectionStatus = "connected";
+      lastRelayActivityAt = now();
+      lastError = null;
+      publish();
+    },
+    onMessage: (raw) => {
+      lastRelayActivityAt = now();
+      void handleRelayFrame(raw);
+    },
+    onClose: (reason, closeCode) => {
+      relayStatus = "closed";
+      connectionStatus = "disconnected";
+      lastError = describeClose(reason, closeCode);
+      publish();
+    },
+    onError: (error) => {
+      lastError = error.message;
+    },
+  });
+
+  function describeClose(reason: RelayCloseReason, closeCode: number | null): string {
+    switch (reason) {
+      case "mac_replaced":
+        return "Another Remodex bridge took over this session.";
+      case "phone_replaced":
+        return "A newer iPhone connection replaced the previous phone.";
+      case "session_unavailable":
+        return "This pairing session is no longer available on the relay.";
+      case "mac_absence_buffer_full":
+        return "The relay dropped buffered messages while the Mac was asleep.";
+      case "closed":
+        return "Relay connection closed.";
+      default:
+        return closeCode === null ? "Relay connection failed." : `Relay closed (${closeCode}).`;
+    }
+  }
+
+  function publish(): void {
+    statusPublisher.publish({
+      sessionId: options.sessionId,
+      connectionStatus,
+      relayStatus,
+      encrypted: secure.isReady(),
+      phoneDeviceId,
+      relayUrl: options.relayUrl,
+      lastError,
+    });
+  }
+
+  async function handleRelayFrame(raw: string): Promise<void> {
+    if (typeof raw !== "string" || !raw) return;
+    let inbound;
+    try {
+      inbound = await secure.handleIncoming(raw);
+    } catch (error) {
+      lastError = error instanceof Error ? error.message : String(error);
+      publish();
+      return;
+    }
+    if (!inbound.handled) return;
+
+    for (const reply of inbound.replies) {
+      await relay.send(reply);
+    }
+    if (inbound.applicationMessages.length > 0) {
+      phoneDeviceId = secure.debugState().phoneDeviceId ?? phoneDeviceId;
+    }
+    for (const message of inbound.applicationMessages) {
+      options.onPhoneMessage?.(message.text);
+      router.handle(message.text);
+    }
+    publish();
+  }
+
+  const inFlight = new Set<Promise<void>>();
+  const pendingWork = new Set<Promise<unknown>>();
+  const pendingCodex = new Map<
+    string,
+    { method: string; resolve: (value: JsonValue) => void; reject: (error: Error) => void; timer: unknown }
+  >();
+
+  function codexRequest(
+    method: string,
+    params?: unknown,
+    requestOptions: { timeoutMs?: number } = {},
+  ): Promise<JsonValue> {
+    const timeoutMs = requestOptions.timeoutMs ?? 20_000;
+    const id = `bridge-managed-${randomId(24)}`;
+    return new Promise<JsonValue>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!pendingCodex.delete(id)) return;
+        reject(new Error(`Codex request timed out: ${method}`));
+      }, timeoutMs);
+      pendingCodex.set(id, { method, resolve, reject, timer });
+      options.codex.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+    });
+  }
+
+  function settleCodexResponse(parsed: Record<string, unknown>): boolean {
+    const id = parsed.id;
+    if (id === undefined || parsed.method !== undefined) return false;
+    const entry = pendingCodex.get(String(id));
+    if (!entry) return false;
+    pendingCodex.delete(String(id));
+    clearTimeout(entry.timer as ReturnType<typeof setTimeout>);
+    const error = isRecord(parsed.error) ? parsed.error : null;
+    if (error) {
+      const message = typeof error.message === "string" ? error.message : `${entry.method} failed.`;
+      entry.reject(new Error(message));
+      return true;
+    }
+    entry.resolve((parsed.result ?? null) as JsonValue);
+    return true;
+  }
+
+  async function writeToPhone(text: string): Promise<void> {
+    if (!secure.isReady()) {
+      // Nothing can be decrypted yet; drop instead of queueing plaintext.
+      return;
+    }
+    const wire = await secure.queueOutbound(text);
+    if (!wire) return;
+    await relay.send(wire);
+  }
+
+  /** Sends to the phone and tracks the write so `settle()` can wait on it. */
+  function sendToPhone(text: string): Promise<void> {
+    const write = writeToPhone(text).catch((error: unknown) => {
+      lastError = error instanceof Error ? error.message : String(error);
+    });
+    inFlight.add(write);
+    void write.then(() => inFlight.delete(write));
+    return write;
+  }
+
+  /** Waits until every queued phone write has been encrypted and relayed. */
+  async function settle(): Promise<void> {
+    for (let round = 0; round < 64; round += 1) {
+      if (inFlight.size === 0 && pendingWork.size === 0) {
+        await Promise.resolve();
+        if (inFlight.size === 0 && pendingWork.size === 0) return;
+        continue;
+      }
+      await Promise.allSettled([...Array.from(inFlight), ...Array.from(pendingWork)]);
+    }
+  }
+
+  options.codex.onMessage((raw) => {
+    void handleCodexMessage(raw);
+  });
+  options.codex.onFailure?.((message) => {
+    lastError = message;
+    publish();
+  });
+
+  async function handleCodexMessage(raw: string): Promise<void> {
+    const request = parseBridgeMessage(raw);
+    if (!request) {
+      // Response envelope: normalize (initialize bookkeeping) then relay.
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        return;
+      }
+      if (!isRecord(parsed)) return;
+      settleCodexResponse(parsed);
+      const normalized = router.normalizeOutbound(parsed);
+      if (!normalized) return;
+      await sendToPhone(fitRelayPayload(JSON.stringify(normalized)));
+      return;
+    }
+    await sendToPhone(fitRelayPayload(raw));
+  }
+
+  return {
+    router,
+    secure,
+    pairingPayloadText: () => JSON.stringify(secure.createPairingPayload(options.relayUrl)),
+    start() {
+      // createRelayClient connects eagerly; start() only wires up status.
+      publish();
+      statusPublisher.startHeartbeat({
+        shouldPublish: () => connectionStatus === "connected",
+        getLastRelayActivityAt: () => lastRelayActivityAt,
+      });
+    },
+    stop() {
+      statusPublisher.stopHeartbeat();
+      relay.close();
+      connectionStatus = "disconnected";
+      publish();
+    },
+    status: () => statusPublisher.latest() ?? {
+      sessionId: options.sessionId,
+      connectionStatus,
+      encrypted: secure.isReady(),
+      phoneDeviceId,
+      relayUrl: options.relayUrl,
+      lastError,
+    },
+    handleRelayFrame,
+    settle,
+    codexRequest,
+    sendToPhone,
+  notifyPhone(method, params) {
+    const envelope: Record<string, unknown> = { jsonrpc: "2.0", method };
+    if (params !== undefined) envelope.params = params;
+    void sendToPhone(JSON.stringify(envelope));
+  },
+    isEncrypted: () => secure.isReady(),
+    get relayStatus() {
+      return relayStatus;
+    },
+  } as BridgeSession & { relayStatus: RelayStatus };
+}
+
+/** Surfaces the close code so callers can distinguish "session gone" from a blip. */
+export function describeRelayCloseCode(closeCode: number | null): RelayCloseReason {
+  return classifyRelayClose(closeCode);
+}
+
+export function relayShouldReconnect(closeCode: number | null): boolean {
+  return shouldReconnectAfterClose(classifyRelayClose(closeCode));
+}

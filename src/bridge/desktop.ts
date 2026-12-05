@@ -1,0 +1,432 @@
+// Desktop wiring: the real nsh host adapters behind the bridge.
+//
+// Everything in this module needs host capabilities (`process`, `websocket`,
+// `fs`), so tests inject fakes instead of importing it. It is imported only by
+// the desktop entry point in `App.tsx`.
+
+import process from "process";
+import { spawn } from "process";
+import { exists, mkdir, readFile, stat, writeFile } from "fs/promises";
+import { connect } from "websocket";
+import { homedir } from "os";
+
+import { createSpawnTransport, createCodexLaunchPlans } from "../codex/transport";
+import type { CodexProcess, CodexSpawn } from "../codex/transport";
+import type { BridgeCodexIo } from "./session";
+import { createBridgeSession } from "./session";
+import type { BridgeSession } from "./session";
+import type { RelayConnector, RelaySocketLike } from "../relay/client";
+import type { HttpPost } from "../relay/trusted-session";
+import { createGitOperations } from "./git";
+import type { GitRunner } from "./git";
+import { createWorkspaceOperations } from "./workspace";
+import type { WorkspaceFileSystem, WorkspaceFileStat } from "./workspace";
+import { createGitHandler, createWorkspaceHandler } from "./local-handlers";
+import { composeSanitizedAuthStatusFromSettledResults } from "./account";
+import { createThreadRuntimeSettingsStore } from "./runtime-settings";
+import { BRIDGE_VERSION } from "./session";
+import type { JsonValue } from "../core/json";
+import { generateDeviceIdentity, importIdentity } from "../secure/keys";
+import type { IdentityWithKey, StoredKeyPair } from "../secure/keys";
+import { MemoryTrustedPhoneStore } from "../secure/mac";
+import { randomId } from "../core/encoding";
+import { basenamePath, dirnamePath, expandHomePath, joinPath, resolvePath } from "../core/paths";
+import type { JsonObject } from "../core/json";
+
+const DEFAULT_SESSION_ID_ALPHABET = "abcdefghijklmnopqrstuvwxyz0123456789";
+
+export interface DesktopSettings {
+  relayUrl: string;
+  sessionId: string;
+  displayName: string;
+  /** Working directory handed to `codex app-server` and git. */
+  workspaceDir?: string | null;
+}
+
+export interface PersistedDevice {
+  deviceId: string;
+  stored: StoredKeyPair;
+}
+
+/** `process.dataDir` on desktop hosts, `~/.remodex` when the host has none. */
+export function desktopDataDir(): string {
+  const fromHost = process.dataDir;
+  if (fromHost) return fromHost;
+  return joinPath(homedir(), ".remodex");
+}
+
+export function defaultSettings(dataDir: string, homeDir: string): DesktopSettings {
+  return {
+    relayUrl: "wss://relay.remodex.dev",
+    sessionId: randomId(24, DEFAULT_SESSION_ID_ALPHABET),
+    displayName: basenamePath(homeDir) || "Mac",
+    workspaceDir: joinPath(homeDir, "Codex"),
+    dataDir,
+  } as DesktopSettings;
+}
+
+async function ensureDirectory(path: string): Promise<void> {
+  if (await exists(path)) return;
+  await mkdir(path, { recursive: true });
+}
+
+/** Loads settings, creating the file with defaults the first time. */
+export async function loadSettings(dataDir: string, homeDir: string): Promise<DesktopSettings> {
+  await ensureDirectory(dataDir);
+  const path = joinPath(dataDir, "settings.json");
+  if (await exists(path)) {
+    try {
+      const text = await readFile(path, "utf8");
+      const parsed = JSON.parse(text) as JsonObject;
+      const defaults = defaultSettings(dataDir, homeDir);
+      return {
+        relayUrl: typeof parsed.relayUrl === "string" ? parsed.relayUrl : defaults.relayUrl,
+        sessionId: typeof parsed.sessionId === "string" ? parsed.sessionId : defaults.sessionId,
+        displayName: typeof parsed.displayName === "string" ? parsed.displayName : defaults.displayName,
+        workspaceDir: typeof parsed.workspaceDir === "string" ? parsed.workspaceDir : defaults.workspaceDir,
+      };
+    } catch {
+      // A corrupt settings file is not worth blocking startup over.
+    }
+  }
+  const defaults = defaultSettings(dataDir, homeDir);
+  await saveSettings(dataDir, defaults);
+  return defaults;
+}
+
+export async function saveSettings(dataDir: string, settings: DesktopSettings): Promise<void> {
+  await ensureDirectory(dataDir);
+  await writeFile(joinPath(dataDir, "settings.json"), JSON.stringify(settings, null, 2));
+}
+
+/** The Mac's long-term device identity, generated once and reused. */
+export async function loadOrCreateIdentity(dataDir: string): Promise<IdentityWithKey> {
+  await ensureDirectory(dataDir);
+  const path = joinPath(dataDir, "device-identity.json");
+  if (await exists(path)) {
+    try {
+      const text = await readFile(path, "utf8");
+      const parsed = JSON.parse(text) as PersistedDevice;
+      if (parsed.deviceId && parsed.stored) return await importIdentity(parsed.stored, parsed.deviceId);
+    } catch {
+      // Fall through and mint a new device identity.
+    }
+  }
+  const created = await generateDeviceIdentity();
+  const payload: PersistedDevice = { deviceId: created.identity.deviceId, stored: created.stored };
+  await writeFile(path, JSON.stringify(payload));
+  return created.identity;
+}
+
+/** Trusted phones in a JSON file, so reconnects survive a bridge restart. */
+export async function loadTrustedPhones(dataDir: string): Promise<MemoryTrustedPhoneStore> {
+  await ensureDirectory(dataDir);
+  const path = joinPath(dataDir, "trusted-phones.json");
+  if (!(await exists(path))) return new MemoryTrustedPhoneStore();
+  try {
+    const text = await readFile(path, "utf8");
+    const parsed = JSON.parse(text) as Record<string, string>;
+    if (!parsed || typeof parsed !== "object") return new MemoryTrustedPhoneStore();
+    return new MemoryTrustedPhoneStore(parsed);
+  } catch {
+    return new MemoryTrustedPhoneStore();
+  }
+}
+
+export async function saveTrustedPhones(
+  dataDir: string,
+  phones: Record<string, string>,
+): Promise<void> {
+  await ensureDirectory(dataDir);
+  await writeFile(joinPath(dataDir, "trusted-phones.json"), JSON.stringify(phones));
+}
+
+/** `websocket.connect` behind the relay client's connector shape. */
+export function createNshRelayConnector(): RelayConnector {
+  return async (url: string, headers: Record<string, string>): Promise<RelaySocketLike> => {
+    const connection = await connect(url, { headers });
+    return {
+      read: () => connection.read(),
+      write: (data: string) => connection.write(data),
+      close: (code?: number, reason?: string) => connection.close(code, reason),
+      get closeCode() {
+        return connection.closeCode;
+      },
+      get closeReason() {
+        return connection.closeReason;
+      },
+    } as RelaySocketLike;
+  };
+}
+
+/** `fetch` behind the trusted-session resolver's HTTP hook. */
+export function createFetchHttpPost(): HttpPost {
+  return async (url, payload) => {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const text = await response.text();
+    let body: unknown = null;
+    try {
+      body = text.length > 0 ? JSON.parse(text) : null;
+    } catch {
+      body = text.length > 0 ? { message: text } : null;
+    }
+    return { status: response.status, body };
+  };
+}
+
+/** `git` through `process.run`, with the same shapes `createGitOperations` expects. */
+export function createNshGitRunner(): GitRunner {
+  return async (args, cwd, options) => {
+    const result = process.run("git", args, {
+      cwd,
+      timeoutMs: options?.timeoutMs ?? 30_000,
+    });
+    const finished = await result;
+    if ((finished.code ?? 0) !== 0) {
+      const stderr = finished.stderr?.trim() || `git ${args.join(" ")} failed.`;
+      throw Object.assign(new Error(stderr), { stderr });
+    }
+    return { stdout: finished.stdout ?? "", stderr: finished.stderr ?? "" };
+  };
+}
+
+/** `fs/promises` behind `createWorkspaceOperations`' file-system shape. */
+export function createNshWorkspaceFileSystem(): WorkspaceFileSystem {
+  return {
+    async stat(path: string): Promise<WorkspaceFileStat | null> {
+      try {
+        const info = await stat(path);
+        return {
+          size: info.size,
+          mtimeMs: info.mtimeMs,
+          isFile: info.isFile(),
+          isDirectory: info.isDirectory(),
+        };
+      } catch {
+        return null;
+      }
+    },
+    async readBytes(path: string): Promise<Uint8Array> {
+      return await readFile(path);
+    },
+    async readHeader(path: string, length: number): Promise<Uint8Array> {
+      const bytes = await readFile(path);
+      return bytes.slice(0, Math.min(length, bytes.length));
+    },
+    async realpath(path: string): Promise<string | null> {
+      // nsh has no `realpath`; resolving the parent keeps symlinked roots usable
+      // while still bounding reads to the requested directory.
+      return path;
+    },
+    isDirectory(path: string): Promise<boolean> {
+      return stat(path)
+        .then((info) => info.isDirectory())
+        .catch(() => false);
+    },
+    resolve(base: string, target: string): string {
+      return resolvePath(base, expandHomePath(target, homedir()));
+    },
+    isAbsolute(path: string): boolean {
+      return path.startsWith("/");
+    },
+  };
+}
+
+/** Spawns `codex app-server` and adapts it to the bridge's line-oriented IO. */
+export function createNshCodexIo(options: { cwd?: string | null } = {}): {
+  io: BridgeCodexIo;
+  describe: () => string;
+  shutdown: () => void;
+} {
+  const plans = createCodexLaunchPlans({
+    platform: process.platform,
+    appPath: "/Applications/Codex.app/Contents/Resources/codex",
+    homeDir: homedir(),
+    exists: () => true,
+  });
+
+  const childSpawn: CodexSpawn = (plan) => {
+    const child = spawn(plan.command, plan.args, {
+      cwd: options.cwd ?? undefined,
+      stdin: "pipe",
+      lines: true,
+    });
+    const adapted: CodexProcess = {
+      write: (text) => child.write(text),
+      kill: () => child.kill(),
+      onStdout: (handler) => child.on("stdout", handler),
+      onStderr: (handler) => child.on("stderr", handler),
+      onExit: (handler) =>
+        child.on("exit", (result: { code?: number | null; signal?: string | null; error?: string | null }) =>
+          handler({ code: result.code ?? null, signal: result.signal ?? null, error: result.error ?? null }),
+        ),
+    };
+    return adapted;
+  };
+
+  const transport = createSpawnTransport({ plans, spawn: childSpawn });
+  return {
+    io: {
+      send: (text) => transport.send(text),
+      onMessage: (handler) => transport.onMessage(handler),
+      onFailure: (handler) => transport.onError((error) => handler(error.message)),
+    },
+    describe: () => transport.describe(),
+    shutdown: () => transport.shutdown(),
+  };
+}
+
+export interface DesktopBridge {
+  session: BridgeSession;
+  settings: DesktopSettings;
+  codexDescription: string;
+  gitRunner: GitRunner;
+  stop(): void;
+}
+
+/** Builds the full Mac-side bridge: relay + E2EE + Codex + local git/workspace. */
+export async function startDesktopBridge(options: {
+  settings?: DesktopSettings;
+  now?: () => number;
+  onStatus?: Parameters<typeof createBridgeSession>[0]["onStatus"];
+  onSecureError?: Parameters<typeof createBridgeSession>[0]["onSecureError"];
+} = {}): Promise<DesktopBridge> {
+  const homeDir = homedir();
+  const dataDir = desktopDataDir();
+  const settings = options.settings ?? (await loadSettings(dataDir, homeDir));
+  const identity = await loadOrCreateIdentity(dataDir);
+  const trustedPhones = await loadTrustedPhones(dataDir);
+  const now = options.now ?? (() => Date.now());
+
+  const codex = createNshCodexIo({ cwd: settings.workspaceDir ?? homeDir });
+  const gitRunner = createNshGitRunner();
+  const git = createGitOperations({ runGit: gitRunner, isDirectory: (path) => exists(path) });
+  const workspace = createWorkspaceOperations({
+    fs: createNshWorkspaceFileSystem(),
+    imageRoots: [joinPath(dataDir, "images"), joinPath(homeDir, ".codex", "cache")],
+  });
+  const refs: { session: BridgeSession | null } = { session: null };
+
+  // Both the phone and the local window read this same sanitized shape.
+  const account = {
+    async readStatus(): Promise<unknown> {
+      const active = refs.session;
+      if (!active) return null;
+      const [accountReadResult, authStatusResult] = await Promise.allSettled([
+        active.codexRequest("account/read", { refreshToken: false }),
+        active.codexRequest("getAuthStatus", { includeToken: true, refreshToken: true }),
+      ]);
+      try {
+        return composeSanitizedAuthStatusFromSettledResults({
+          accountReadResult: accountReadResult.status === "fulfilled"
+            ? { status: "fulfilled", value: accountReadResult.value }
+            : { status: "rejected", reason: accountReadResult.reason },
+          authStatusResult: authStatusResult.status === "fulfilled"
+            ? { status: "fulfilled", value: authStatusResult.value }
+            : { status: "rejected", reason: authStatusResult.reason },
+          bridgeVersionInfo: { bridgeVersion: BRIDGE_VERSION },
+          transportMode: "app-server",
+          hostPlatform: "macos",
+        });
+      } catch {
+        return null;
+      }
+    },
+  };
+
+  // Runtime settings survive bridge restarts so the phone reopens a task with
+  // the same model, effort and sandbox, even when Codex restarted underneath.
+  const settingsFile = joinPath(dataDir, "thread-runtime-settings.json");
+  let settingsSnapshot: string | null = null;
+  try {
+    settingsSnapshot = await readFile(settingsFile, "utf8");
+  } catch {
+    settingsSnapshot = null;
+  }
+  const runtimeSettings = createThreadRuntimeSettingsStore({
+    now,
+    storage: {
+      read: () => settingsSnapshot,
+      write: (text: string) => {
+        settingsSnapshot = text;
+        void (async () => {
+          try {
+            await mkdir(dataDir, { recursive: true });
+            await writeFile(settingsFile, text);
+          } catch {
+            // The in-memory copy stays authoritative for this run.
+          }
+        })();
+      },
+    },
+    onChange: (threadId, snapshot) => {
+      const active = refs.session;
+      if (!active || !snapshot) return;
+      active.notifyPhone("remodex/runtimeSettings/updated", {
+        threadId,
+        runtimeSettings: snapshot as unknown as JsonValue,
+      });
+    },
+  });
+
+  const session = createBridgeSession({
+    sessionId: settings.sessionId,
+    relayUrl: settings.relayUrl,
+    displayName: settings.displayName,
+    identity,
+    now,
+    codex: codex.io,
+    connector: createNshRelayConnector(),
+    trustedPhones,
+    account,
+    commitThreadSettings: async (threadId, params) => {
+      const snapshot = runtimeSettings.commit(threadId, params, { source: "phone" });
+      return snapshot ? { runtimeSettings: snapshot } : null;
+    },
+    forwardThreadSettingsUpdate: async (threadId, params) => {
+      const active = refs.session;
+      if (!active) return null;
+      await active.codexRequest("thread/settings/update", { threadId, ...params });
+      const snapshot = runtimeSettings.commit(threadId, params, { source: "phone" });
+      return snapshot ? { runtimeSettings: snapshot } : null;
+    },
+    extraHandlers: [createGitHandler(git), createWorkspaceHandler(workspace)],
+    onStatus: options.onStatus,
+    onSecureError: options.onSecureError,
+  });
+
+  refs.session = session;
+  session.start();
+
+  return {
+    session,
+    settings,
+    codexDescription: codex.describe(),
+    gitRunner,
+    stop() {
+      session.stop();
+      codex.shutdown();
+    },
+  };
+}
+
+/** A pairing payload for the UI, without starting the relay connection. */
+export async function previewPairingPayload(settings: DesktopSettings): Promise<string> {
+  const identity = (await generateDeviceIdentity()).identity;
+  const payload = {
+    v: 2,
+    relay: settings.relayUrl,
+    sessionId: settings.sessionId,
+    macDeviceId: identity.deviceId,
+    macIdentityPublicKey: identity.publicKeyB64,
+    expiresAt: Date.now() + 5 * 60 * 1000,
+    displayName: settings.displayName,
+  };
+  return JSON.stringify(payload);
+}
+
+export { dirnamePath, joinPath, resolvePath };

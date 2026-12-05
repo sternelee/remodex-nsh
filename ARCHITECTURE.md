@@ -1,0 +1,125 @@
+# Architecture
+
+## Shape of the system
+
+```
+                       ┌──────────────────────── iPhone ────────────────────────┐
+                       │ original SwiftUI app (CodexMobile)                     │
+                       │  pairing payload → E2EE client → JSON-RPC requests      │
+                       └───────────────▲────────────────────────┬───────────────┘
+                        encrypted      │                        │ encrypted
+                        envelopes      │                        │ envelopes
+                       ┌───────────────┴────────────────────────▼───────────────┐
+                       │ relay (original Node server, unchanged)                │
+                       │  /relay/{sessionId}?role=mac|iphone|android            │
+                       │  forwards opaque frames, keeps one Mac + one phone      │
+                       │  /v1/trusted/session/resolve, /v1/pairing/code/resolve │
+                       └───────────────▲────────────────────────┬───────────────┘
+                                       │                        │
+                              this rewrite (nsh)               │
+   ┌───────────────────────────────────┴────────────────────────────────────────┐
+   │ src/relay/client.ts      WebSocket pull loop, backoff, queue, close codes   │
+   │ src/secure/mac.ts        clientHello → serverHello → clientAuth → envelopes │
+   │ src/secure/replay.ts     outbound seq/epoch buffer, reset + gap frames      │
+   │ src/bridge/session.ts    wiring: relay ⇄ secure ⇄ router ⇄ codex            │
+   │ src/bridge/router.ts     initialize gate, account, runtime settings,        │
+   │                          local handlers, then forward everything else       │
+   │ src/bridge/git.ts        git/status,diff,commit,push,pull,branches,…        │
+   │ src/bridge/workspace.ts  workspace/readFile, workspace/readImage            │
+   │ src/codex/app-server.ts  JSON-RPC peer over the app-server stdio transport  │
+   │ src/codex/transport.ts   launch plans, JSONL framing, spawn fallbacks       │
+   │ src/ui/* + App.tsx       Mac window: pairing, tasks, composer, settings     │
+   └─────────────────────────────────────────────────────────────────────────────┘
+```
+
+## End-to-end flow
+
+1. **Pairing.** `MacSecureTransport.createPairingPayload()` emits
+   `{v:2, relay, sessionId, macDeviceId, macIdentityPublicKey, expiresAt, displayName}`. The phone
+   scans it, stores the Mac identity, and opens the relay as `iphone`.
+2. **Handshake.** The phone sends `clientHello` (identity + ephemeral X25519 key + nonce). The Mac
+   builds the transcript, signs it with its Ed25519 identity, and answers `serverHello`
+   (`keyEpoch`, `bridgeReplayEpoch`, `macSignature`, echoed `clientNonce`). The phone verifies,
+   signs the same transcript plus the `client-auth` label, and sends `clientAuth`. Both sides derive
+   `phoneToMac` / `macToPhone` AES-256-GCM keys from the X25519 shared secret with HKDF-SHA256 over
+   `sha256(transcript)`; the Mac replies `secureReady`. Optionally the Mac also checks the phone
+   against the relay's trusted-session resolve endpoint before trusting it.
+3. **Traffic.** Every application message is a JSON-RPC envelope, wrapped as
+   `{bridgeOutboundSeq?, payloadText}` inside `encryptedEnvelope` (`sender`, `counter`, `ciphertext`,
+   `tag`). Nonces are `[1|2][counter as 11-byte BE]`, so directions never collide and replays are
+   rejected by a strictly increasing counter.
+4. **Reconnect.** The phone sends `resumeState{lastAppliedBridgeOutboundSeq, bridgeReplayEpoch}`.
+   Matching epoch and a cursor inside the buffer → replay `seq > cursor` frames; a gap → emit
+   `remodex/bufferedReplay/gap`; an epoch mismatch → `remodex/bufferedReplay/reset` plus
+   `resetBridgeOutboundSeqTo`. Replayed notifications are tagged `params.remodexReplayedEvent`.
+5. **Routing.** Each decrypted envelope reaches `createBridgeRouter.handle()`, which tries, in
+   order: `initialize`/`initialized` compatibility gate → account surface
+   (`account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth`) →
+   thread runtime settings (`thread/settings/update`) → git (`GIT_LOCAL_METHODS`) → workspace
+   (`WORKSPACE_READ_METHODS`) → **forward to Codex**. Unknown methods therefore keep working as long
+   as `codex app-server` supports them.
+6. **Outbound.** Codex responses/notifications go through `router.normalizeOutbound()` (marks the
+   handshake warm, trims oversized `thread/read` payloads via `fitRelayPayload`) and are encrypted
+   and queued. The Mac UI uses `session.codexRequest()` for its own reads (task list, account) so it
+   never waits on the phone.
+
+## Security protocol (exact)
+
+Constants (`src/secure/protocol.ts`): `HANDSHAKE_TAG = "remodex-e2ee-v1"`,
+`SECURE_PROTOCOL_VERSION = 2`, `CLIENT_AUTH_LABEL = "client-auth"`,
+`MAX_PAIRING_AGE_MS = 300000`, `MAX_BRIDGE_OUTBOUND_MESSAGES = 500`,
+`MAX_BRIDGE_OUTBOUND_BYTES = 10 MiB`.
+
+Transcript — 14 length-prefixed fields (u32 BE length + bytes), in this order:
+
+```
+HANDSHAKE_TAG, sessionId, protocolVersion, handshakeMode, keyEpoch,
+macDeviceId, phoneDeviceId, macIdentityPublicKey, phoneIdentityPublicKey,
+macEphemeralPublicKey, phoneEphemeralPublicKey, clientNonce, serverNonce,
+expiresAtForTranscript
+```
+
+Key schedule:
+
+```
+salt        = sha256(transcript)
+infoPrefix  = HANDSHAKE_TAG|sessionId|macDeviceId|phoneDeviceId|keyEpoch
+phoneToMac  = HKDF-SHA256(dh, salt, infoPrefix + "|phoneToMac", 32)
+macToPhone  = HKDF-SHA256(dh, salt, infoPrefix + "|macToPhone", 32)
+```
+
+Signatures: `macSignature = Ed25519(macIdentity, transcript)`,
+`phoneSignature = Ed25519(phoneIdentity, transcript ‖ lengthPrefixed("client-auth"))`.
+Public keys travel as base64 of the raw 32-byte key; nonces as base64 of raw bytes.
+
+Failure paths answer `secureError` with a stable code (`update_required`, `pairing_expired`,
+`phone_not_trusted`, `phone_identity_changed`, `invalid_client_auth`, `invalid_envelope`,
+`decrypt_failed`, …) — the same vocabulary the phone switches on.
+
+## Bridge-owned methods
+
+| Method | Handled by | Notes |
+| --- | --- | --- |
+| `initialize` / `initialized` | `bridge/router.ts` initialize controller | First call is forwarded so Codex sees it; the reply is normalized with `remodexRuntimeSettingsVersion: 2`. Later calls are answered locally. iPhone clients below 2.0 against a ≥ 2.0.0 bridge get `-32001 ios_app_update_required`. |
+| `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` | `bridge/account.ts` | Merges `account/read` + `getAuthStatus` into a redacted snapshot; token material never crosses the relay. |
+| `thread/settings/update` | `bridge/runtime-settings.ts` | Forwards to Codex, then persists `{model, reasoningEffort, serviceTier}` per thread and pushes `remodex/runtimeSettings/updated`. |
+| `git/status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `checkout`, `createBranch`, `remoteUrl` | `bridge/git.ts` | Runs the real `git` binary; failures map to `errorCode`s (`nothing_to_commit`, `pull_conflict`, `checkout_conflict_dirty_tree`, …) and JSON-RPC `-32000`. |
+| `workspace/readFile`, `workspace/readImage` | `bridge/workspace.ts` | 2 MiB text / 8 MiB image caps, path containment, MIME sniffing, `notModified` support. |
+| everything else | Codex app-server | Forwarded verbatim with the original request id. |
+
+## Relay client semantics
+
+`createRelayClient()` connects, then pumps `connection.read()` forever. Drop handling classifies the
+close code (`4001 mac_replaced`, `4002 session_unavailable`, `4003 phone_replaced`,
+`4004 mac_absence_buffer_full`) and reconnects on the 1 s → 3 s ladder (max 10 attempts) unless the
+code means "someone else owns this session". Send calls made while offline queue and flush on open.
+
+## Testing strategy
+
+- **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
+  dependency-free and table-tested.
+- **Host boundaries** are injected interfaces, so `tests/bridge-session.test.ts` runs a whole
+  handshake + routing session with fake relay socket, fake clock and fake git.
+- **Protocol truth** comes from `tools/interop-harness.mjs`, which drives the original Node bridge
+  and the nsh implementation against each other in one process.
+- **UI** is exercised through `nsh/test`'s accessibility tree (`open`, `press`, `waitUntil`).
