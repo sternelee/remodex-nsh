@@ -17,6 +17,16 @@ import type { ProjectOperations } from "./project";
 import { PROJECT_LOCAL_METHODS } from "./project";
 import type { ContextUsageResult } from "./rollout";
 import type { JsonValue } from "../core/json";
+import type { PetOperations } from "./pet";
+import { PET_METHODS } from "./pet";
+import type { VoiceOperations } from "./voice";
+import { VOICE_METHODS } from "./voice";
+import type { PushServiceClient } from "./push";
+import { createNotificationsHandler } from "./push";
+import type { OpencodeRuntime } from "./opencode";
+import { OPENCODE_METHODS } from "./opencode";
+import type { HandoffOperations } from "./handoff";
+import { HANDOFF_METHOD } from "./handoff";
 
 export interface LocalHandlerError {
   errorCode?: string;
@@ -253,4 +263,89 @@ export function createThreadContextHandler(options: {
     respond(request, context, work, "thread_context_error");
     return true;
   };
+}
+
+export interface SubsystemHandlers {
+  pet?: PetOperations;
+  voice?: VoiceOperations;
+  push?: PushServiceClient;
+  opencode?: OpencodeRuntime;
+  handoff?: HandoffOperations;
+}
+
+function readParams(request: BridgeRpcRequest): Record<string, JsonValue> {
+  return isRecord(request.params) ? (request.params as Record<string, JsonValue>) : {};
+}
+
+export function createPetHandler(pet: PetOperations): BridgeHandler {
+  return (request, context) => {
+    const method = request.method ?? "";
+    if (!PET_METHODS.includes(method)) return false;
+    const params = readParams(request);
+    const work = (async () => {
+      if (method === "pet/list" || method === "custom-avatars") {
+        return await pet.list(params);
+      }
+      return await pet.read(params);
+    })();
+    respond(request, context, work, "pet_error");
+    return true;
+  };
+}
+
+export function createVoiceHandler(voice: VoiceOperations): BridgeHandler {
+  return (request, context) => {
+    const method = request.method ?? "";
+    if (!VOICE_METHODS.includes(method)) return false;
+    const work = (async () => {
+      if (method === "voice/prewarm") return await voice.prewarm();
+      if (method === "voice/resolveAuth") return await voice.resolveAuth();
+      return await voice.transcribe(readParams(request));
+    })();
+    respond(request, context, work, "voice_error");
+    return true;
+  };
+}
+
+export function createPushRegistrationHandler(push: PushServiceClient): BridgeHandler {
+  const handler = createNotificationsHandler({ pushServiceClient: push });
+  return (request, context) => {
+    if (request.method !== "notifications/push/register") return false;
+    respond(request, context, handler({ id: request.id, params: request.params }), "notifications_error");
+    return true;
+  };
+}
+
+export function createOpencodeHandler(runtime: OpencodeRuntime): BridgeHandler {
+  return (request, context) => {
+    const method = request.method ?? "";
+    if (!OPENCODE_METHODS.includes(method)) return false;
+    const work = (async () => {
+      if (method === "opencode/models") {
+        return { models: await runtime.listModels() };
+      }
+      return await runtime.health();
+    })();
+    respond(request, context, work, "opencode_error");
+    return true;
+  };
+}
+
+export function createHandoffHandler(handoff: HandoffOperations): BridgeHandler {
+  return (request, context) => {
+    if (request.method !== HANDOFF_METHOD) return false;
+    respond(request, context, handoff.transfer(readParams(request)), "handoff_error");
+    return true;
+  };
+}
+
+/** Builds every optional subsystem handler the caller has configured. */
+export function createSubsystemHandlers(handlers: SubsystemHandlers): BridgeHandler[] {
+  const list: BridgeHandler[] = [];
+  if (handlers.pet) list.push(createPetHandler(handlers.pet));
+  if (handlers.voice) list.push(createVoiceHandler(handlers.voice));
+  if (handlers.push) list.push(createPushRegistrationHandler(handlers.push));
+  if (handlers.opencode) list.push(createOpencodeHandler(handlers.opencode));
+  if (handlers.handoff) list.push(createHandoffHandler(handlers.handoff));
+  return list;
 }

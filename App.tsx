@@ -7,6 +7,14 @@ import { PREVIEW_NOTICE, previewController } from "./src/ui/controller";
 import type { BridgeController, BridgeControllerSettings } from "./src/ui/controller";
 import { createLiveController } from "./src/ui/live";
 import { PHONE_PREVIEW_NOTICE, createLivePhoneController, previewPhoneController } from "./src/ui/live-phone";
+import {
+  phoneMessageRows,
+  phonePlanRows,
+  phoneSettingLabels,
+  phoneStatusLine,
+  phoneTaskRows,
+} from "./src/ui/phone-views";
+import type { PhoneMessageRow, PhonePlanRow } from "./src/ui/phone-views";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
 import {
@@ -176,7 +184,18 @@ function App() {
   });
   const phonePaste = signal("");
   const phoneThreads = signal<ThreadSummary[]>([]);
-  const phoneSelected = signal<{ id: string; title: string; lines: ThreadMessageLine[] } | null>(null);
+  const phoneSelected = signal<{
+    id: string;
+    title: string;
+    rows: PhoneMessageRow[];
+    plan: PhonePlanRow[];
+    status: string;
+    settings: Array<{ label: string; value: string }>;
+  } | null>(null);
+  const phoneSearch = signal("");
+  const phoneSteer = signal("");
+  const phoneModel = signal("");
+  const phoneEffort = signal("");
   const phonePrompt = signal("");
   const phoneAccountRows = signal<DetailRow[]>([]);
   const phoneNotice = signal<string | null>(null);
@@ -408,13 +427,20 @@ function App() {
     phoneNotice.set("Disconnected from the Mac.");
   }
 
-  async function openPhoneThread(thread: ThreadSummary): Promise<void> {
+  async function openPhoneThread(thread: { id: string; title?: string | null }): Promise<void> {
     const active = phone();
     if (!active) return;
     busy.set(true);
     try {
-      const lines = await active.openThread(thread.id);
-      phoneSelected.set({ id: thread.id, title: thread.title, lines });
+      const model = await active.threadModel(thread.id);
+      phoneSelected.set({
+        id: thread.id,
+        title: thread.title?.trim() || thread.id,
+        rows: phoneMessageRows(model.messages()),
+        plan: phonePlanRows(model),
+        status: phoneStatusLine(model),
+        settings: phoneSettingLabels(model),
+      });
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -439,6 +465,51 @@ function App() {
       phonePrompt.set("");
       phoneNotice.set("Sent to Codex.");
       await openPhoneThread({ id: selected.id, title: selected.title } as ThreadSummary);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function steerPhonePrompt(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    const text = phoneSteer().trim();
+    if (!text) {
+      phoneNotice.set("Type a steering message first.");
+      return;
+    }
+    busy.set(true);
+    try {
+      await active.steerTurn(selected.id, text, lastTurnId() ?? undefined);
+      phoneSteer.set("");
+      phoneNotice.set("Steering message sent.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function applyPhoneThreadSettings(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    const model = phoneModel().trim();
+    const effort = phoneEffort().trim();
+    if (!model && !effort) {
+      phoneNotice.set("Set a model or reasoning effort first.");
+      return;
+    }
+    busy.set(true);
+    try {
+      await active.updateThreadSettings(selected.id, {
+        model: model || undefined,
+        effort: effort || undefined,
+      });
+      phoneNotice.set("Task settings sent to the Mac.");
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -700,7 +771,14 @@ function App() {
                   {snapshot.state === "encrypted" ? "No tasks yet. Start one from Codex on the Mac." : "Pair a Mac to load its tasks."}
                 </Text>
               ) : null}
-              {phoneThreads().map((thread) => (
+              <Editor
+                value={phoneSearch()}
+                language="plaintext"
+                lineNumbers={false}
+                placeholder="Search tasks…"
+                onChange={(event: { value: string }) => phoneSearch.set(event.value)}
+              />
+              {phoneTaskRows(phoneThreads(), phoneSearch()).map((thread) => (
                 <View
                   class="gap-1 rounded-(--radius) border border-border bg-card p-3"
                   role="button"
@@ -708,7 +786,7 @@ function App() {
                   onPress={() => void openPhoneThread(thread)}
                 >
                   <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
-                  <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel}</Text>
+                  <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>
                 </View>
               ))}
               <View class="flex-row gap-2">
@@ -720,13 +798,32 @@ function App() {
           {selected
             ? card(selected.title, "Read-only mirror of the Mac task.", (
                 <View class="gap-2">
-                  {selected.lines.length === 0 ? (
+                  <DetailList rows={selected.settings.map((row) => ({ ...row, mono: false, tone: "neutral" as const }))} />
+                  {selected.plan.length ? (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Plan</Text>
+                      {selected.plan.map((step) => (
+                        <Text class="text-xs text-foreground">
+                          {`${step.status === "completed" ? "[x]" : step.status === "in_progress" ? "[~]" : "[ ]"} ${step.text}`}
+                        </Text>
+                      ))}
+                    </View>
+                  ) : null}
+                  <Text class="text-[11px] text-muted-foreground">{selected.status}</Text>
+                  {selected.rows.length === 0 ? (
                     <Text class="text-xs text-muted-foreground">no readable turns</Text>
                   ) : null}
-                  {selected.lines.map((line) => (
+                  {selected.rows.map((row) => (
                     <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
-                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{line.role}</Text>
-                      <Text class="text-xs text-foreground">{line.text}</Text>
+                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
+                        {row.streaming ? `${row.label} …` : row.label}
+                      </Text>
+                      {row.text ? <Text class="text-xs text-foreground">{row.text}</Text> : null}
+                      {row.detail ? (
+                        <Text class={row.failed ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
+                          {row.detail}
+                        </Text>
+                      ) : null}
                     </View>
                   ))}
                   <Editor
@@ -740,6 +837,35 @@ function App() {
                   <View class="flex-row gap-2">
                     <ActionButton label="Send to Codex" onPress={() => void sendPhonePrompt()} disabled={busy()} />
                     <ActionButton label="Stop turn" onPress={() => void stopPhoneTurn()} disabled={busy()} />
+                  </View>
+                  <Editor
+                    value={phoneSteer()}
+                    language="plaintext"
+                    lineNumbers={false}
+                    placeholder="Steer the running turn…"
+                    onChange={(event: { value: string }) => phoneSteer.set(event.value)}
+                  />
+                  <View class="flex-row gap-2">
+                    <ActionButton label="Steer turn" onPress={() => void steerPhonePrompt()} disabled={busy()} />
+                  </View>
+                  <View class="flex-row gap-2">
+                    <Editor
+                      value={phoneModel()}
+                      language="plaintext"
+                      lineNumbers={false}
+                      placeholder="model (gpt-5.1-codex)"
+                      onChange={(event: { value: string }) => phoneModel.set(event.value)}
+                    />
+                    <Editor
+                      value={phoneEffort()}
+                      language="plaintext"
+                      lineNumbers={false}
+                      placeholder="effort (high)"
+                      onChange={(event: { value: string }) => phoneEffort.set(event.value)}
+                    />
+                  </View>
+                  <View class="flex-row gap-2">
+                    <ActionButton label="Apply task settings" onPress={() => void applyPhoneThreadSettings()} disabled={busy()} />
                   </View>
                 </View>
               ))

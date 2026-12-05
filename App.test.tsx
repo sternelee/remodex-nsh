@@ -88,9 +88,12 @@ test("phone tasks screen lists the preview tasks and its prompt box", async () =
 
   await app.press("Fix the flaky handshake test");
   await app.waitUntil(() => app.texts().some((text) => text === "Send to Codex"));
-  expect(app.texts()).toContain("USER");
-  expect(app.texts()).toContain("ASSISTANT");
+  expect(app.texts()).toContain("YOU");
+  expect(app.texts()).toContain("THINKING");
+  expect(app.texts()).toContain("CODEX");
   expect(app.texts()).toContain("Stop turn");
+  expect(app.texts()).toContain("Steer turn");
+  expect(app.texts()).toContain("Apply task settings");
 });
 
 test("phone account screen shows the pairing identity", async () => {

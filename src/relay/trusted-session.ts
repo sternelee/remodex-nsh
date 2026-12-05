@@ -84,9 +84,9 @@ export function buildTrustedResolveRequest({
  * True when a clock is close enough to the relay's for resolve to be accepted.
  * Both arguments are Unix seconds; the relay's window is expressed in ms.
  */
-export function isResolveTimestampFresh(timestampSeconds: number, nowSeconds: number): boolean {
-  if (!Number.isFinite(timestampSeconds) || !Number.isFinite(nowSeconds)) return false;
-  return Math.abs(nowSeconds - timestampSeconds) * 1000 <= TRUSTED_SESSION_RESOLVE_SKEW_MS;
+export function isResolveTimestampFresh(timestampMs: number, nowMs: number): boolean {
+  if (!Number.isFinite(timestampMs) || !Number.isFinite(nowMs)) return false;
+  return Math.abs(nowMs - timestampMs) <= TRUSTED_SESSION_RESOLVE_SKEW_MS;
 }
 
 function parseBody(body: unknown) {
@@ -118,7 +118,7 @@ export async function resolveTrustedSession({
     macDeviceId,
     phoneDeviceId,
     identity,
-    timestamp: Math.floor(now / 1000),
+    timestamp: Math.round(now),
     nonce,
   });
   const response = await post(buildTrustedResolveUrl(relayUrl), request);

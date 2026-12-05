@@ -136,7 +136,7 @@ code means "someone else owns this session". Send calls made while offline queue
 - `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account) and
   `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the "This iPhone" switch.
 
-## Testing strategy
+## Testing strategy (238 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -175,6 +175,50 @@ Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `ge
 with the prompt on stdin (`src/bridge/codex-exec.ts`, 120 s timeout, patch clipped to 80 KiB,
 fallback to the Codex.app bundle when the `codex` binary is missing). `git/createPullRequest`
 shells out to `gh` (120 s timeout, `pr list` then `pr create`).
+
+
+## Rust relay server (`relay-server/`)
+
+`remodex-relay` is the deployment half of the relay contract, written in Rust because nsh modules
+cannot listen on a socket:
+
+| Concern | Implementation |
+| --- | --- |
+| Transport | Axum 0.7, `GET /relay/:sessionId` upgraded to WebSocket, one writer task per socket |
+| Roles | `x-role` header or `?role=`; mac, iphone, android; 4000 when missing/invalid |
+| Replacement | new Mac closes the previous one with 4001, a newer phone closes the previous one with 4003 |
+| Mac absence | mobile frames are rejected with 4004 while the Mac is away; after `grace` the route is dropped and clients get 4002 |
+| Liveness | `heartbeat` ping per socket; a silent socket is closed with 4002 `Relay heartbeat stalled` |
+| Registration | `x-mac-*` headers or a `relayMacRegistration` control message, which is swallowed and merged |
+| Trusted resolve | `POST /v1/trusted/session/resolve`, 90 s skew, nonce replay cache, Ed25519 verification |
+| Pairing code | `POST /v1/pairing/code/resolve`, 8–12 character codes |
+| Push | `POST /v1/push/session/register-device`, `POST /v1/push/session/notify-completion` |
+| Health | `GET /health` with session and push counters |
+| Resolve order | a phone resolves to the newest live Mac session advertising its device id, so a bridge restart never strands the phone on the old session |
+
+`tests/relay_wire.rs` drives it with real WebSocket and HTTP clients: routing, replacement codes,
+grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push endpoints.
+
+## Phone client (`src/client`, `src/ui/phone-*`)
+
+- `thread-model.ts` folds `thread/read` snapshots and live notifications into an ordered message
+  list keyed by item id, so streaming updates never reshuffle and replayed frames never duplicate.
+  Kinds map to the client vocabulary (`chat`, `thinking`, `toolActivity`, `fileChange`,
+  `commandExecution`, `plan`, `userInputPrompt`, `autoApprovalReview`, `subagentAction`).
+- `phone-controller.ts` owns pairing, reconnect, thread list/search, per-thread models, steering,
+  interrupt, settings updates (`thread/settings/update`) and a bounded notification feed.
+- `phone-views.ts` is the pure presentation layer (rows, plan steps, status line, settings rows) so
+  the screens can be asserted without a host.
+
+## Mac-side subsystems
+
+| Module | Behaviour |
+| --- | --- |
+| `src/bridge/pet.ts` | pets/avatars manifests, PNG/WebP dimension parsing, 1536×1872 validation |
+| `src/bridge/voice.ts` | 24 kHz mono WAV / M4A checks, size and duration limits, ChatGPT multipart upload |
+| `src/bridge/push.ts` | device registration, completion dedupe, preview clamping, tracker over outbound frames |
+| `src/bridge/opencode.ts` | `opencode serve` lifecycle, `opencode:` thread ids, model catalogue |
+| `src/bridge/handoff.ts` | file-transported handoff descriptor instead of private desktop IPC |
 
 ## Rust core (`ext/remodex-native`)
 

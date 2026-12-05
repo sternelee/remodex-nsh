@@ -5,7 +5,9 @@
 import { MacSecureTransport, MemoryTrustedPhoneStore } from "../secure/mac";
 import type { TrustedPhoneStore } from "../secure/mac";
 import { createRelayClient } from "../relay/client";
+import type { RelayClient } from "../relay/client";
 import type { RelayConnector, RelayStatus } from "../relay/client";
+import { buildMacRegistrationMessage } from "../relay/registration";
 import type { MacRelayRegistration } from "../relay/registration";
 import { classifyRelayClose, shouldReconnectAfterClose } from "../relay/url";
 import type { RelayCloseReason } from "../relay/url";
@@ -50,6 +52,13 @@ export interface BridgeSessionOptions {
   connector: RelayConnector;
   secure?: MacSecureTransport;
   trustedPhones?: TrustedPhoneStore;
+  /** Secret the relay checks before accepting APNs pushes for this session. */
+  notificationSecret?: string;
+  /** Observes every frame Codex produces, before it is relayed (push tracking). */
+  onCodexOutbound?: (raw: string) => void;
+  /** Device id and identity key of the phone the relay may resolve this session for. */
+  trustedPhoneDeviceId?: string;
+  trustedPhonePublicKey?: string;
   account: AccountStatusReader;
   /** Persists a phone-driven runtime-settings change for one thread. */
   commitThreadSettings?: ThreadSettingsSink;
@@ -97,6 +106,10 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
   const now = options.now ?? (() => Date.now());
   const pairingExpiresAt = options.pairingExpiresAt ?? now() + 5 * 60 * 1000;
   const trustedPhones = options.trustedPhones ?? new MemoryTrustedPhoneStore();
+  let trustedPhoneDeviceId: string | undefined = options.trustedPhoneDeviceId;
+  let trustedPhonePublicKey: string | undefined = options.trustedPhonePublicKey;
+  // Assigned right after the secure transport; declared first so the trust hook can use it.
+  let relay: RelayClient | null = null;
   const secure = options.secure ?? new MacSecureTransport({
     sessionId: options.sessionId,
     macDeviceId: options.identity.deviceId,
@@ -106,6 +119,22 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     now,
     pairingExpiresAt,
     trustedPhones,
+    onTrustedPhoneUpdate: (phoneDeviceId, publicKey) => {
+      trustedPhoneDeviceId = phoneDeviceId;
+      trustedPhonePublicKey = publicKey;
+      relay?.send(
+        buildMacRegistrationMessage({
+          sessionId: options.sessionId,
+          macDeviceId: options.identity.deviceId,
+          macIdentityPublicKey: options.identity.publicKeyB64,
+          displayName: options.displayName,
+          trustedPhoneDeviceId: phoneDeviceId,
+          trustedPhonePublicKey: publicKey,
+          pairingVersion: 2,
+          pairingExpiresAt,
+        }),
+      );
+    },
   });
 
   const statusPublisher = createBridgeStatusPublisher({
@@ -141,16 +170,29 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     forwardThreadSettingsUpdate: options.forwardThreadSettingsUpdate,
   });
 
+  // The relay only hands out this session id to a phone whose device id and
+  // identity key the bridge has advertised, so remember the trusted phone here.
+  if (!trustedPhoneDeviceId || !trustedPhonePublicKey) {
+    const known = Object.entries(trustedPhones.all());
+    if (known.length === 1) {
+      trustedPhoneDeviceId = known[0][0];
+      trustedPhonePublicKey = known[0][1];
+    }
+  }
+
   const registration: MacRelayRegistration = {
     sessionId: options.sessionId,
     macDeviceId: options.identity.deviceId,
     macIdentityPublicKey: options.identity.publicKeyB64,
     displayName: options.displayName,
+    notificationSecret: options.notificationSecret,
+    trustedPhoneDeviceId,
+    trustedPhonePublicKey,
     pairingVersion: 2,
     pairingExpiresAt,
   };
 
-  const relay = createRelayClient({
+  relay = createRelayClient({
     relayUrl: options.relayUrl,
     sessionId: options.sessionId,
     role: "mac",
@@ -219,7 +261,7 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     if (!inbound.handled) return;
 
     for (const reply of inbound.replies) {
-      await relay.send(reply);
+      await relay?.send(reply);
     }
     if (inbound.applicationMessages.length > 0) {
       phoneDeviceId = secure.debugState().phoneDeviceId ?? phoneDeviceId;
@@ -279,7 +321,7 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     }
     const wire = await secure.queueOutbound(text);
     if (!wire) return;
-    await relay.send(wire);
+    await relay?.send(wire);
   }
 
   /** Sends to the phone and tracks the write so `settle()` can wait on it. */
@@ -313,6 +355,11 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
   });
 
   async function handleCodexMessage(raw: string): Promise<void> {
+    try {
+      options.onCodexOutbound?.(raw);
+    } catch {
+      // Observation hooks must never break the relay path.
+    }
     const request = parseBridgeMessage(raw);
     if (!request) {
       // Response envelope: normalize (initialize bookkeeping) then relay.

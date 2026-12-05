@@ -18,6 +18,17 @@ import type { BridgeSession } from "./session";
 import type { RelayConnector, RelaySocketLike } from "../relay/client";
 import type { HttpPost } from "../relay/trusted-session";
 import { createGitOperations } from "./git";
+import { createSubsystemHandlers } from "./local-handlers";
+import { createPetOperations } from "./pet";
+import type { PetFileSystem } from "./pet";
+import { createVoiceOperations } from "./voice";
+import { createHandoffOperations } from "./handoff";
+import { createOpencodeRuntime } from "./opencode";
+import {
+  createPushNotificationTracker,
+  createPushServiceClient,
+} from "./push";
+
 import { createGitHubCliRunner, createStructuredCodexRunner, type ExecProcess } from "./codex-exec";
 import { setSecureBackend } from "../secure/backend";
 import { rustBackend } from "../secure/rust-backend";
@@ -191,6 +202,185 @@ export function createFetchHttpPost(): HttpPost {
       body = text.length > 0 ? { message: text } : null;
     }
     return { status: response.status, body };
+  };
+}
+
+
+/** `fs/promises` behind `createPetOperations`' validating reader. */
+export function createNshPetFileSystem(): PetFileSystem {
+  return {
+    readdir: async (path) => {
+      const entries = await readdir(path, { withFileTypes: true });
+      return entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    },
+    stat: async (path) => {
+      try {
+        const info = await stat(path);
+        return { isFile: info.isFile(), isDirectory: info.isDirectory(), byteLength: info.size };
+      } catch {
+        return null;
+      }
+    },
+    readBytes: (path) => readFile(path),
+    readHeader: async (path, maxBytes) => {
+      const bytes = await readFile(path);
+      return bytes.slice(0, Math.min(bytes.length, maxBytes));
+    },
+    readText: async (path) => {
+      try {
+        return await readFile(path, "utf8");
+      } catch {
+        return null;
+      }
+    },
+  };
+}
+
+/** Multipart body bytes for the ChatGPT transcription endpoint. */
+export function buildMultipartAudioBody(options: {
+  boundary: string;
+  bytes: Uint8Array;
+  mimeType: string;
+  fileName: string;
+}): Uint8Array {
+  const encoder = new TextEncoder();
+  const head = encoder.encode(
+    `--${options.boundary}\r\nContent-Disposition: form-data; name="file"; filename="${options.fileName}"\r\n` +
+      `Content-Type: ${options.mimeType}\r\n\r\n`
+  );
+  const tail = encoder.encode(`\r\n--${options.boundary}--\r\n`);
+  const body = new Uint8Array(head.length + options.bytes.length + tail.length);
+  body.set(head, 0);
+  body.set(options.bytes, head.length);
+  body.set(tail, head.length + options.bytes.length);
+  return body;
+}
+
+/** `fetch` behind the voice uploader and the OpenCode runtime. */
+export function createNshVoicePost(): (request: {
+  url: string;
+  token: string;
+  bytes: Uint8Array;
+  mimeType: string;
+  fileName: string;
+}) => Promise<{ status: number; body: JsonValue }> {
+  return async (request) => {
+    const boundary = `remodex-${randomId(24)}`;
+    const response = await fetch(request.url, {
+      method: "POST",
+      headers: {
+        authorization: `Bearer ${request.token}`,
+        "content-type": `multipart/form-data; boundary=${boundary}`,
+      },
+      body: buildMultipartAudioBody({
+        boundary,
+        bytes: request.bytes,
+        mimeType: request.mimeType,
+        fileName: request.fileName,
+      }),
+    });
+    const text = await response.text();
+    let body: JsonValue = {};
+    try {
+      body = JSON.parse(text) as JsonValue;
+    } catch {
+      body = { message: text };
+    }
+    return { status: response.status, body };
+  };
+}
+
+/** `opencode serve` on loopback, discovered from its own stdout banner. */
+export function createNshOpencodeServer(): () => Promise<{ baseUrl: string; close(): void }> {
+  return async () => {
+    const child = spawn("opencode", ["serve", "--hostname", "127.0.0.1", "--port", "0"], {
+      stdin: "pipe",
+      lines: true,
+    });
+    const baseUrl = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("opencode serve did not start in time")), 15_000);
+      const onLine = (line: string) => {
+        const match = /http:\/\/127\.0\.0\.1:(\d+)/.exec(line);
+        if (!match) return;
+        clearTimeout(timer);
+        resolve(match[0]);
+      };
+      child.on("stdout", onLine);
+      child.on("stderr", onLine);
+      child.on("exit", () => {
+        clearTimeout(timer);
+        reject(new Error("opencode serve exited before reporting its URL"));
+      });
+    });
+    return {
+      baseUrl,
+      close: () => {
+        try {
+          child.kill();
+        } catch {
+          // Already gone.
+        }
+      },
+    };
+  };
+}
+
+/** JSON over `fetch`, for the OpenCode REST surface. */
+export function createNshJsonRequest(): (input: {
+  url: string;
+  method: "GET" | "POST";
+  body?: JsonValue;
+  timeoutMs?: number;
+}) => Promise<{ status: number; body: JsonValue }> {
+  return async (input) => {
+    const response = await fetch(input.url, {
+      method: input.method,
+      headers: input.body === undefined ? {} : { "content-type": "application/json" },
+      body: input.body === undefined ? undefined : JSON.stringify(input.body),
+    });
+    const text = await response.text();
+    let body: JsonValue = {};
+    try {
+      body = text ? (JSON.parse(text) as JsonValue) : {};
+    } catch {
+      body = { message: text };
+    }
+    return { status: response.status, body };
+  };
+}
+
+/** Filesystem slice `createHandoffOperations` uses to move a patch. */
+export function createNshHandoffFileSystem(): {
+  isDirectory(path: string): Promise<boolean>;
+  write(path: string, bytes: string): Promise<void>;
+  remove(path: string): Promise<void>;
+  readDir(path: string): Promise<string[]>;
+  copy(source: string, target: string): Promise<void>;
+  mkdir(path: string): Promise<void>;
+} {
+  return {
+    isDirectory: async (path) => {
+      try {
+        return (await stat(path)).isDirectory();
+      } catch {
+        return false;
+      }
+    },
+    write: (path, bytes) => writeFile(path, bytes),
+    remove: async (path) => {
+      try {
+        await unlink(path);
+      } catch {
+        // Missing temp file is fine.
+      }
+    },
+    readDir: (path) => readdir(path),
+    copy: async (source, target) => {
+      await writeFile(target, await readFile(source));
+    },
+    mkdir: async (path) => {
+      await mkdir(path, { recursive: true });
+    },
   };
 }
 
@@ -506,6 +696,8 @@ export async function startDesktopBridge(options: {
   setSecureBackend(rustBackend);
   const homeDir = homedir();
   const dataDir = desktopDataDir();
+  // The relay only accepts push registrations carrying this per-run secret.
+  const notificationSecret = randomId(32);
   const settings = options.settings ?? (await loadSettings(dataDir, homeDir));
   const identity = await loadOrCreateIdentity(dataDir);
   const trustedPhones = await loadTrustedPhones(dataDir);
@@ -636,6 +828,50 @@ export async function startDesktopBridge(options: {
     },
   });
 
+  // Subsystems the phone drives that are not Codex RPC: pets, voice, pushes,
+  // OpenCode, and managed-worktree handoff.
+  const pet = createPetOperations({ fs: createNshPetFileSystem(), codexHome: joinPath(homeDir, ".codex") });
+  const pushClient = createPushServiceClient({
+    relayUrl: settings.relayUrl,
+    sessionId: settings.sessionId,
+    notificationSecret: notificationSecret,
+    post: async (url, payload) => {
+      const response = await createFetchHttpPost()(url, payload as JsonValue);
+      return { status: response.status, body: (response.body ?? {}) as JsonValue };
+    },
+  });
+  const pushTracker = createPushNotificationTracker({
+    sessionId: settings.sessionId,
+    pushServiceClient: pushClient,
+    now,
+  });
+  const voice = createVoiceOperations({
+    now,
+    readAuth: async ({ refreshToken }) => {
+      const active = refs.session;
+      if (!active) return null;
+      const status = await active.codexRequest("getAuthStatus", {
+        includeToken: true,
+        refreshToken,
+      });
+      if (!status || typeof status !== "object" || Array.isArray(status)) return null;
+      return status as { authMethod?: unknown; token?: unknown; accessToken?: unknown };
+    },
+    postTranscription: createNshVoicePost(),
+  });
+  const opencode = createOpencodeRuntime({
+    startServer: createNshOpencodeServer(),
+    request: createNshJsonRequest(),
+    now,
+  });
+  const handoffGit = createNshCheckpointGit();
+  const handoff = createHandoffOperations({
+    git: (args, cwd, init) => handoffGit(args, cwd, init ?? {}) as unknown as Promise<{ code: number; stdout: string; stderr: string }>,
+    files: createNshHandoffFileSystem(),
+    tempRoot: joinPath(dataDir, "tmp"),
+    now,
+  });
+
   const session = createBridgeSession({
     sessionId: settings.sessionId,
     relayUrl: settings.relayUrl,
@@ -645,6 +881,10 @@ export async function startDesktopBridge(options: {
     codex: codex.io,
     connector: createNshRelayConnector(),
     trustedPhones,
+    notificationSecret,
+    onCodexOutbound: (raw) => {
+      pushTracker.handleOutbound(raw);
+    },
     account,
     commitThreadSettings: async (threadId, params) => {
       const snapshot = runtimeSettings.commit(threadId, params, { source: "phone" });
@@ -665,6 +905,7 @@ export async function startDesktopBridge(options: {
         resolveRepoRoot,
       }),
       createProjectHandler(project),
+      ...createSubsystemHandlers({ pet, voice, push: pushClient, opencode, handoff }),
       createThreadContextHandler({
         read: (params) => readLatestContextWindowUsage({
           threadId: params.threadId,

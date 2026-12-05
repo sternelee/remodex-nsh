@@ -2,6 +2,7 @@
 // real HTTP resolve. Falls back to a deterministic preview in capability-less
 // hosts (tests, web) exactly like the Mac-side controller does.
 
+import { createThreadModel } from "../client/thread-model";
 import { exists, mkdir, readFile, writeFile } from "fs/promises";
 import {
   createFetchHttpPost,
@@ -86,6 +87,46 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    threadModel: async (threadId) => {
+      const model = createThreadModel(threadId);
+      model.applyThreadRead({
+        thread: { id: threadId, title: "Fix the flaky handshake test" },
+        turns: [
+          {
+            id: "preview-turn",
+            items: [
+              { id: "p1", type: "userMessage", role: "user", text: "Make the reconnect test deterministic." },
+              { id: "p2", type: "reasoning", text: "The test waits on a timer; replace it with a settle hook." },
+              { id: "p3", type: "agentMessage", text: "Done — the test now awaits the bridge's settle()." },
+            ],
+          },
+        ],
+      });
+      return model;
+    },
+    sendPromptWithImages: async () => {
+      throw new Error(PHONE_PREVIEW_NOTICE);
+    },
+    answerUserInput: async () => {
+      throw new Error(PHONE_PREVIEW_NOTICE);
+    },
+    resolveApproval: async () => {
+      throw new Error(PHONE_PREVIEW_NOTICE);
+    },
+    queuedPrompts: () => [],
+    steerTurn: async () => {
+      throw new Error(PHONE_PREVIEW_NOTICE);
+    },
+    updateThreadSettings: async () => {
+      throw new Error(PHONE_PREVIEW_NOTICE);
+    },
+    searchThreads: (query, threads) => {
+      const needle = query.trim().toLowerCase();
+      if (!needle) return threads;
+      return threads.filter((thread) => (thread.title ?? "").toLowerCase().includes(needle));
+    },
+    notificationFeed: () => [],
+    openThreadModel: () => null,
     openThread: async (threadId) => {
       const thread = sample.find((item) => item.id === threadId);
       return [

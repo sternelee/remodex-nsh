@@ -124,8 +124,19 @@ test("a phone pairs, handshakes and reaches Codex through the bridge", async () 
 
   await session.handleRelayFrame(JSON.stringify(completed.clientAuth));
   await session.settle();
-  expect(kinds(relay.toPhone)).toEqual(["serverHello", "secureReady"]);
-  expect(JSON.parse(relay.toPhone[1]).macDeviceId).toBe(macIdentity.deviceId);
+  expect(kinds(relay.toPhone)).toEqual([
+    "serverHello",
+    // Pairing a new phone advertises the trust to the relay so it will hand out
+    // this session id on a later trusted reconnect.
+    "relayMacRegistration",
+    "secureReady",
+  ]);
+  const registration = JSON.parse(relay.toPhone[1]);
+  expect(registration.kind).toBe("relayMacRegistration");
+  expect(registration.registration.trustedPhoneDeviceId).toBe(phoneIdentity.deviceId);
+  expect(registration.registration.trustedPhonePublicKey).toBe(phoneIdentity.publicKeyB64);
+  expect(registration.registration.sessionId).toBe("sess-1");
+  expect(JSON.parse(relay.toPhone[2]).macDeviceId).toBe(macIdentity.deviceId);
   expect(session.isEncrypted()).toBe(true);
 
   // The phone announces its replay cursor; live payloads flow from here on.

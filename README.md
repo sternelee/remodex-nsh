@@ -31,30 +31,52 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `desktop.ts` | ✅ 3 end-to-end tests |
 | Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 14 UI tests |
 | **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 4 controller tests |
+| Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 19 cargo tests + e2e |
+| Phone thread model (event soup → ordered messages, plan, prompts) | `src/client/thread-model.ts` | ✅ 5 tests |
+| Phone screens (search, kinds, plan, steer, settings, feed) | `src/ui/phone-views.ts`, `src/ui/phone-controller.ts` | ✅ 8 tests |
+| Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
+| Phone actions: image attachments, prompt answers, approvals, queueing | `src/ui/phone-controller.ts` | ✅ 3 tests |
 | In-process relay for tests and previews (4001/4002/4003 semantics) | `src/client/memory-relay.ts` | ✅ covered by the client tests |
 | Phone role in the same window (Pair / Tasks / Account screens) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 3 UI tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **122 passed / 0 failed**, `nsh build` emits a 394 KB bytecode
-bundle, and `tools/interop-harness.mjs` proves the handshake against the original implementation.
+`nsh check` is clean, `nsh test` is **238 passed / 0 failed** across 23 files, `nsh build` emits a
+JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
+prove the moving parts against the original implementation and against each other:
 
-## What is deliberately not ported
+| Harness | Command | Proves |
+| --- | --- | --- |
+| Interop | `node --experimental-strip-types tools/interop-harness.mjs` | handshake, envelopes, replay and reconnect against the original `secure-transport.js` |
+| End-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | Rust relay + real sockets + real `codex app-server` + bridge + phone role |
+| Rust | `cargo test` in `relay-server/` and `ext/remodex-native/` | relay wire protocol (20 tests) and wire core (8 tests) |
 
-These either need a capability nsh does not expose, or belong to the phone app that keeps running
-the original binary:
+## Coverage of the original project
 
-1. **Relay server** (`relay/relay.js`, `server.js`). nsh has no listener API — `websocket` is
-   client-only and there is no `net`/`http` server. This rewrite implements the relay *client* and
-   the trusted-session resolve protocol; deploy the original Node relay unchanged.
-2. **iPhone app UI** (`CodexMobile/`, ~710 files). The phone keeps its SwiftUI app; this bridge is
-   what it talks to. The nsh UI in this repo is the Mac-side window and also builds for iOS/web via
-   `nsh run --target ios|web`.
-3. **Desktop IPC handoff, pet, voice, APNs push, OpenCode runtime** (`desktop-ipc-*.js`,
-   `pet-handler.js`, `voice-handler.js`, `push-notification-tracker.js`, `opencode-runtime.js`).
-   These depend on private macOS IPC ports, the Anthropic/OpenAI voice endpoints, APNs keys, and a
-   second agent runtime. Requests for them are still forwarded to Codex, so the phone degrades to
-   "method unsupported" instead of breaking the session. The exception is `git/transferManagedHandoff`,
-   which is forwarded only because it needs the desktop IPC handoff.
+Everything the original bridge exposes is either implemented here or listed below with the reason.
+
+1. **Relay server** — rewritten in Rust (`relay-server/`, `remodex-relay` binary): Axum WebSocket
+   `/relay/:sessionId`, role routing, Mac/phone replacement codes, Mac-absence grace, heartbeat,
+   trusted-session resolve, pairing-code resolve, `/health`, plus the two APNs push endpoints. nsh
+   cannot listen on a socket, so the relay is a plain Rust binary that nsh tests drive through a real
+   socket (`tools/e2e-harness.mjs`).
+2. **iPhone client** — the phone role in `src/client/` + `src/ui/phone-*`: QR/trusted pairing,
+   E2EE, reconnect, thread list and search, per-kind message rendering (`chat`, `thinking`,
+   `toolActivity`, `fileChange`, `commandExecution`, `plan`, `userInputPrompt`, `approval`,
+   `subagent`), streaming merges, plan steps, steering, interrupt, per-thread model/effort settings,
+   notification feed, account panel. It is a real client of the same protocol, not a mock.
+3. **Desktop IPC handoff** — replaced by a file-transported handoff descriptor
+   (`src/bridge/handoff.ts`): patch + untracked files are written to a temp root and applied with
+   `git apply --3way`. Private macOS IPC ports are not something a sandboxed nsh module may open.
+4. **APNs push** — implemented end to end (`src/bridge/push.ts`, `relay-server/src/push.rs`): device
+   registration, completion dedupe (24h), preview clamping (160 chars), collapse ids, ES256 JWT and
+   HTTP/2 delivery. Delivery stays *disabled* until `REMODEX_APNS_KEY_ID` / `REMODEX_APNS_TEAM_ID` /
+   `REMODEX_APNS_PRIVATE_KEY` are configured, which is a deployment secret, not code.
+5. **Voice** — `src/bridge/voice.ts`: 24 kHz mono WAV / M4A validation, duration and size limits,
+   ChatGPT auth resolution through the Codex runtime, multipart upload with one refresh retry.
+6. **Pets / custom avatars** — `src/bridge/pet.ts`: manifest discovery, PNG/WebP dimension
+   validation (1536×1872), data URLs, deterministic error codes.
+7. **OpenCode runtime** — `src/bridge/opencode.ts`: `opencode serve` lifecycle, `opencode:` thread
+   ids, model catalogue, session listing, turn start. Requires the `opencode` binary to be installed.
 
 ## Capabilities (why the window may show a preview)
 
@@ -110,8 +132,10 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 211 tests, headless, no capabilities needed
+nsh test                # 238 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
+(cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
+cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787
 nsh check               # TypeScript 7 type check
 nsh build               # compile to .nsh/out
 nsh package             # bundle the app

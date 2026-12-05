@@ -11,6 +11,8 @@ import type { RelayConnector } from "../relay/client";
 import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
+import { createThreadModel, type ThreadModel } from "../client/thread-model";
+import type { JsonObject } from "../core/json";
 import {
   accountRows,
   normalizeThreadList,
@@ -41,7 +43,33 @@ export interface PhoneUiController {
   disconnect(): void;
   listThreads(): Promise<ThreadSummary[]>;
   openThread(threadId: string): Promise<ThreadMessageLine[]>;
+  /** Structured view of one thread: kinds, plan steps, streaming, prompts. */
+  threadModel(threadId: string): Promise<ThreadModel>;
+  /** Steering message for the running turn. */
+  steerTurn(threadId: string, text: string, turnId?: string): Promise<void>;
+  /** Model / effort / approval changes for one thread. */
+  updateThreadSettings(
+    threadId: string,
+    settings: { model?: string; effort?: string | null; approvalPolicy?: string; sandboxPolicy?: string }
+  ): Promise<JsonValue>;
+  /** Case-insensitive task search over a previously loaded list. */
+  searchThreads(query: string, threads: ThreadSummary[]): ThreadSummary[];
+  /** Notifications received from the Mac while connected. */
+  notificationFeed(): Array<{ method: string; summary: string }>;
+  openThreadModel(threadId: string): ThreadModel | null;
   sendPrompt(threadId: string, text: string): Promise<string | null>;
+  /** Sends a prompt with local image attachments (base64) as `turn/start` input parts. */
+  sendPromptWithImages(
+    threadId: string,
+    text: string,
+    images: Array<{ mimeType: string; dataBase64: string; name?: string }>
+  ): Promise<string | null>;
+  /** Answers a `tool/requestUserInput` / `item/tool/requestUserInput` prompt. */
+  answerUserInput(threadId: string, itemId: string, answer: string): Promise<void>;
+  /** Records an approval decision for an auto-approval review item. */
+  resolveApproval(threadId: string, itemId: string, decision: "approve" | "deny"): Promise<void>;
+  /** Prompts typed while a turn was running, drained by the next send. */
+  queuedPrompts(threadId: string): string[];
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
   accountLines(): Promise<Array<{ label: string; value: string }>>;
   onStateChange(handler: (snapshot: PhoneUiSnapshot) => void): void;
@@ -92,6 +120,38 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let identity: IdentityWithKey | null = null;
   let session: PhoneSession | null = null;
   let snapshot: PhoneUiSnapshot = emptySnapshot();
+  const models = new Map<string, ThreadModel>();
+  const queued = new Map<string, string[]>();
+  const feed: Array<{ method: string; summary: string }> = [];
+  function getModel(threadId: string): ThreadModel {
+    const existing = models.get(threadId);
+    if (existing) return existing;
+    const created = createThreadModel(threadId, now);
+    models.set(threadId, created);
+    return created;
+  }
+  function noteNotification(method: string, params: JsonObject): void {
+    const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    if (threadId) {
+      const model = getModel(threadId);
+      model.applyNotification(method, params);
+    }
+    const summary =
+      method === "turn/completed"
+        ? "Turn finished"
+        : method === "turn/failed"
+          ? "Turn failed"
+          : method === "item/started"
+            ? "Codex started an action"
+            : method === "item/completed"
+              ? "Action finished"
+              : method === "remodex/runtimeSettings/updated"
+                ? "Task settings updated"
+                : method;
+    feed.unshift({ method, summary });
+    if (feed.length > 50) feed.pop();
+  }
+
   const handlers: ((snapshot: PhoneUiSnapshot) => void)[] = [];
 
   function publish(): void {
@@ -164,6 +224,15 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     session.onStateChange(() => {
       publish();
     });
+    session.onNotification((envelope) => {
+      const method = typeof envelope.method === "string" ? envelope.method : "";
+      if (!method) return;
+      const params =
+        envelope.params && typeof envelope.params === "object" && !Array.isArray(envelope.params)
+          ? (envelope.params as JsonObject)
+          : {};
+      noteNotification(method, params);
+    });
     session.start();
     await session.ready();
     publish();
@@ -175,6 +244,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         ? `Connected to ${session.displayName() ?? "the Mac"}.`
         : session.lastError() ?? "The Mac did not accept the secure session.",
     };
+  }
+
+  function requireLive(): boolean {
+    return snapshot.state === "encrypted";
   }
 
   function requireSession(task: string): PhoneSession {
@@ -203,11 +276,102 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const value = (await current.readThread(threadId)) as JsonValue;
       return threadMessageLines(value, 40);
     },
+    threadModel: async (threadId) => {
+      const current = requireSession("Opening the task");
+      const value = (await current.readThread(threadId)) as JsonValue;
+      const model = getModel(threadId);
+      model.applyThreadRead(value);
+      return model;
+    },
+    steerTurn: async (threadId, text, turnId) => {
+      const current = requireSession("Sending guidance");
+      if (!requireLive()) throw new Error("The secure channel is not ready yet.");
+      await current.rpc.request("turn/steer", {
+        threadId,
+        turnId: turnId ?? null,
+        input: [{ type: "text", text: text.trim() }],
+      });
+    },
+    updateThreadSettings: async (threadId, settings) => {
+      const current = requireSession("Updating the task settings");
+      const params: Record<string, JsonValue> = { threadId };
+      if (settings.model !== undefined) params.model = settings.model;
+      if (settings.effort !== undefined) params.effort = settings.effort;
+      if (settings.approvalPolicy !== undefined) params.approvalPolicy = settings.approvalPolicy;
+      if (settings.sandboxPolicy !== undefined) params.sandboxPolicy = settings.sandboxPolicy;
+      return (await current.rpc.request("thread/settings/update", params)) as JsonValue;
+    },
+    searchThreads: (query, threads) => {
+      const needle = query.trim().toLowerCase();
+      if (!needle) return threads;
+      return threads.filter(
+        (thread) =>
+          (thread.title ?? "").toLowerCase().includes(needle) ||
+          thread.id.toLowerCase().includes(needle) ||
+          (thread.cwd ?? "").toLowerCase().includes(needle)
+      );
+    },
+    notificationFeed: () => [...feed],
+    openThreadModel: (threadId) => models.get(threadId) ?? null,
     sendPrompt: async (threadId, text) => {
       const current = requireSession("Sending");
+      const model = models.get(threadId);
+      if (model?.isStreaming() && text.trim()) {
+        const list = queued.get(threadId) ?? [];
+        list.push(text.trim());
+        queued.set(threadId, list);
+        return null;
+      }
       const value = (await current.startTurn(threadId, text)) as JsonValue;
       return readTurnId(value);
     },
+    sendPromptWithImages: async (threadId, text, images) => {
+      const current = requireSession("Sending");
+      const input: JsonValue[] = [];
+      const prompt = text.trim();
+      if (prompt) input.push({ type: "text", text: prompt } as JsonValue);
+      for (const image of images) {
+        if (!image.dataBase64) continue;
+        input.push({
+          type: "image",
+          mimeType: image.mimeType,
+          dataBase64: image.dataBase64,
+          ...(image.name ? { name: image.name } : {}),
+        } as JsonValue);
+      }
+      if (!input.length) throw new Error("A prompt needs text or at least one image.");
+      const result = await current.rpc.request("turn/start", {
+        threadId,
+        input,
+      } as unknown as JsonValue);
+      return readTurnId(result as JsonValue);
+    },
+    answerUserInput: async (threadId, itemId, answer) => {
+      const current = requireSession("Answering the prompt");
+      const text = answer.trim();
+      if (!text) throw new Error("Type an answer before sending it.");
+      await current.rpc.request("tool/requestUserInput", {
+        threadId,
+        itemId,
+        answer: { kind: "text", text },
+      } as unknown as JsonValue);
+      const model = models.get(threadId);
+      model?.applyNotification("item/completed", { threadId, item: { id: itemId, type: "userInputPrompt", text } });
+    },
+    resolveApproval: async (threadId, itemId, decision) => {
+      const current = requireSession("Sending the approval");
+      await current.rpc.request("review/start", {
+        threadId,
+        itemId,
+        decision,
+      } as unknown as JsonValue);
+      const model = models.get(threadId);
+      model?.applyNotification("item/completed", {
+        threadId,
+        item: { id: itemId, type: "autoApprovalReview", text: decision === "approve" ? "Approved" : "Denied" },
+      });
+    },
+    queuedPrompts: (threadId) => [...(queued.get(threadId) ?? [])],
     interruptTurn: async (threadId, turnId) => {
       const current = requireSession("Stopping the turn");
       await current.interruptTurn(threadId, turnId);

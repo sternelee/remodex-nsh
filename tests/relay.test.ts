@@ -264,7 +264,7 @@ test("relay client stops on terminal close codes", async () => {
 test("trusted resolve request is signed over the documented transcript", async () => {
   const { stored } = await generateIdentityKeyPair();
   const identity = await importIdentity(stored, "phone-1");
-  const timestamp = 1_700_000_000;
+  const timestamp = 1_700_000_000_000;
   const request = await buildTrustedResolveRequest({
     macDeviceId: "mac-1",
     phoneDeviceId: "phone-1",
@@ -282,8 +282,8 @@ test("trusted resolve request is signed over the documented transcript", async (
   expect(await verifySignature(identity.publicKeyB64, request.signature, transcript)).toBe(true);
   expect(request.signature.length > 0).toBe(true);
   expect(fromBase64(request.signature).length).toBe(64);
-  expect(isResolveTimestampFresh(timestamp, timestamp + 60)).toBe(true);
-  expect(isResolveTimestampFresh(timestamp, timestamp + 120)).toBe(false);
+  expect(isResolveTimestampFresh(timestamp, timestamp + 60_000)).toBe(true);
+  expect(isResolveTimestampFresh(timestamp, timestamp + 120_000)).toBe(false);
 });
 
 test("trusted resolve maps relay responses and errors", async () => {
@@ -298,7 +298,7 @@ test("trusted resolve maps relay responses and errors", async () => {
     post: (url, payload) => {
       expect(url).toBe("https://relay.example.com/v1/trusted/session/resolve");
       expect((payload as { macDeviceId: string }).macDeviceId).toBe("mac-1");
-      expect((payload as { timestamp: number }).timestamp).toBe(1_700_000_000);
+      expect((payload as { timestamp: number }).timestamp).toBe(1_700_000_000_000);
       return Promise.resolve({
         status: 200,
         body: { ok: true, sessionId: "sess-9", macDeviceId: "mac-1", macIdentityPublicKey: "pk", displayName: "Studio" },
