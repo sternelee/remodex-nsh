@@ -63,6 +63,7 @@ const EFFORT_ITEMS = [
 const PHONE_SCREENS: { id: Screen; label: string }[] = [
   { id: "bridge", label: "Pair" },
   { id: "chats", label: "Tasks" },
+  { id: "tools", label: "Tools" },
   { id: "settings", label: "Account" },
 ];
 
@@ -226,6 +227,17 @@ function App() {
   const voiceResult = signal("");
   const voiceAudio = signal("");
   const pushToken = signal("");
+  // Phone-side tool state: git, shell, voice, pets and push, all driven over the E2EE channel.
+  const phoneToolLines = signal<string[]>([]);
+  const phoneGitDiff = signal("");
+  const phoneCommitMessage = signal("");
+  const phoneTerminalInput = signal("");
+  const phonePushToken = signal("");
+  const phonePushEnv = signal("development");
+  const phoneVoiceAudio = signal("");
+  const phoneVoiceResult = signal("");
+  const phonePetLines = signal<string[]>([]);
+  const phoneLiveProblem = signal<string | null>(null);
 
   function refreshSnapshot(): void {
     const active = controller();
@@ -505,6 +517,101 @@ function App() {
     }
   }
 
+  function pushPhoneToolLine(message: string): void {
+    phoneToolLines.set([...phoneToolLines().slice(-19), message]);
+  }
+
+  function phoneTerminalLines(): string[] {
+    return phoneFeed()
+      .filter((entry) => entry.method === "remodex/terminal/output")
+      .map((entry) => entry.summary);
+  }
+
+  function requirePhoneLink(task: string): PhoneUiController | null {
+    const active = phone();
+    if (!active) return null;
+    if (active.snapshot().state !== "encrypted") {
+      pushPhoneToolLine(`${task} needs an encrypted link — pair with the Mac first.`);
+      return null;
+    }
+    return active;
+  }
+
+  /** Runs a bridge-owned method over the phone's E2EE channel and logs the reply. */
+  async function runPhoneMethod(method: string, params?: JsonValue): Promise<JsonValue | null> {
+    const active = requirePhoneLink(method);
+    if (!active) return null;
+    try {
+      const result = await active.request(method, params);
+      const text = JSON.stringify(result ?? null);
+      pushPhoneToolLine(`${method} → ${text.length > 200 ? `${text.slice(0, 200)}…` : text}`);
+      const record = (result ?? null) as Record<string, unknown> | null;
+      if (method === "git/diff" && typeof record?.patch === "string") {
+        phoneGitDiff.set(record.patch);
+      }
+      if (method === "voice/transcribe" && typeof record?.text === "string") {
+        phoneVoiceResult.set(record.text);
+      }
+      if (method === "pet/list" && Array.isArray(record?.pets)) {
+        phonePetLines.set(
+          (record.pets as Array<{ displayName?: string; folderName?: string }>).map(
+            (pet) => pet.displayName || pet.folderName || "unnamed pet",
+          ),
+        );
+      }
+      return result;
+    } catch (error) {
+      pushPhoneToolLine(`${method} failed: ${error instanceof Error ? error.message : String(error)}`);
+      return null;
+    }
+  }
+
+  async function commitFromPhone(): Promise<void> {
+    const message = phoneCommitMessage().trim();
+    if (!message) {
+      pushPhoneToolLine("Type a commit message first.");
+      return;
+    }
+    await runPhoneMethod("git/commit", { message });
+  }
+
+  async function writeToPhoneTerminal(): Promise<void> {
+    const data = phoneTerminalInput();
+    if (!data) {
+      pushPhoneToolLine("Type a command to send to the shell.");
+      return;
+    }
+    const sent = await runPhoneMethod("terminal/write", { data: `${data}\n` });
+    if (sent !== null) phoneTerminalInput.set("");
+  }
+
+  async function transcribeOnPhone(): Promise<void> {
+    const audio = phoneVoiceAudio().trim();
+    if (!audio) {
+      pushPhoneToolLine("Paste base64 WAV (24 kHz mono) or M4A first.");
+      return;
+    }
+    await runPhoneMethod("voice/transcribe", {
+      audioBase64: audio,
+      mimeType: audio.startsWith("data:audio/mp4") ? "audio/mp4" : "audio/wav",
+      sampleRateHz: 24000,
+      durationMs: 1000,
+    });
+  }
+
+  async function registerPhonePushToken(): Promise<void> {
+    const token = phonePushToken().trim();
+    if (!token) {
+      pushPhoneToolLine("Paste the APNs device token first.");
+      return;
+    }
+    await runPhoneMethod("notifications/push/register", {
+      deviceToken: token,
+      alertsEnabled: true,
+      appEnvironment: phonePushEnv(),
+    });
+  }
+
   async function pairWithMac(): Promise<void> {
     const active = phone();
     if (!active) return;
@@ -755,10 +862,11 @@ function App() {
     void (async () => {
       const live = await createLivePhoneController();
       if (cancelled) return;
-      const active = live ?? previewPhoneController();
+      const active = live.controller ?? previewPhoneController();
       phone.set(active);
-      if (!live) {
-        phoneNotice.set(PHONE_PREVIEW_NOTICE);
+      phoneLiveProblem.set(live.problem);
+      if (!live.controller) {
+        phoneNotice.set(live.problem ?? PHONE_PREVIEW_NOTICE);
         void refreshPhoneThreads(true);
       }
       refreshPhone();
@@ -1054,6 +1162,141 @@ function App() {
   }
 
 
+  function phoneProblemBanner(): JSX.Element | null {
+    const problem = phoneLiveProblem();
+    if (!problem) return null;
+    return (
+      <View class="gap-1 rounded-(--radius) border border-rose-500/40 bg-rose-500/10 p-3">
+        <Text class="text-xs text-rose-600">{problem}</Text>
+        <Text class="text-[11px] text-muted-foreground">
+          The panels below are a preview; nothing is sent to a Mac from this host.
+        </Text>
+      </View>
+    );
+  }
+
+  function renderPhoneTools(): JSX.Element {
+    return (
+      <View class="gap-3">
+        {card("Git from this phone", "Status, diff, branches, commit and push run on the Mac.", (
+          <View class="gap-2">
+            <View class="flex-row gap-2">
+              <ActionButton label="Status" onPress={() => void runPhoneMethod("git/status", {})} disabled={busy()} />
+              <ActionButton label="Diff" onPress={() => void runPhoneMethod("git/diff", {})} disabled={busy()} />
+              <ActionButton label="Branches" onPress={() => void runPhoneMethod("git/branches", {})} disabled={busy()} />
+            </View>
+            <View class="flex-row gap-2">
+              <ActionButton label="Log" onPress={() => void runPhoneMethod("git/log", {})} disabled={busy()} />
+              <ActionButton label="Pull" onPress={() => void runPhoneMethod("git/pull", {})} disabled={busy()} />
+              <ActionButton label="Push" onPress={() => void runPhoneMethod("git/push", {})} disabled={busy()} />
+            </View>
+            {phoneGitDiff() ? <DiffView patch={phoneGitDiff()} /> : null}
+            <Editor
+              value={phoneCommitMessage()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="Commit message"
+              onChange={(event: { value: string }) => phoneCommitMessage.set(event.value)}
+            />
+            <ActionButton label="Commit changes" onPress={() => void commitFromPhone()} disabled={busy()} />
+          </View>
+        ))}
+        {card("Shell on the Mac", "Start, type into and stop the bridge-owned shell; output streams back.", (
+          <View class="gap-2">
+            <View class="flex-row gap-2">
+              <ActionButton label="Start shell" onPress={() => void runPhoneMethod("terminal/start", {})} disabled={busy()} />
+              <ActionButton label="Shell status" onPress={() => void runPhoneMethod("terminal/status", {})} disabled={busy()} />
+              <ActionButton label="Stop shell" onPress={() => void runPhoneMethod("terminal/stop", {})} disabled={busy()} />
+            </View>
+            <Editor
+              value={phoneTerminalInput()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="ls -la"
+              onChange={(event: { value: string }) => phoneTerminalInput.set(event.value)}
+            />
+            <ActionButton label="Send command" onPress={() => void writeToPhoneTerminal()} disabled={busy()} />
+            {phoneTerminalLines().length ? (
+              <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
+                {phoneTerminalLines().slice(-8).map((line) => (
+                  <Text class="font-mono text-[10px] text-foreground">{line}</Text>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ))}
+        {card("Voice", "Transcription runs on the Mac: WAV 24 kHz mono or M4A, sent as base64.", (
+          <View class="gap-2">
+            <Editor
+              value={phoneVoiceAudio()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="base64 audio"
+              onChange={(event: { value: string }) => phoneVoiceAudio.set(event.value)}
+            />
+            <View class="flex-row gap-2">
+              <ActionButton label="Transcribe" onPress={() => void transcribeOnPhone()} disabled={busy()} />
+              <ActionButton label="Prewarm" onPress={() => void runPhoneMethod("voice/prewarm", {})} disabled={busy()} />
+              <ActionButton label="Auth" onPress={() => void runPhoneMethod("voice/resolveAuth", {})} disabled={busy()} />
+            </View>
+            {phoneVoiceResult() ? <Text class="text-xs text-foreground">{phoneVoiceResult()}</Text> : null}
+          </View>
+        ))}
+        {card("OpenCode", "Model catalogue the Mac's OpenCode runtime reports.", (
+          <View class="gap-2">
+            <View class="flex-row gap-2">
+              <ActionButton label="List models" onPress={() => void runPhoneMethod("remodex/opencode/models", {})} disabled={busy()} />
+              <ActionButton label="Health" onPress={() => void runPhoneMethod("opencode/health", {})} disabled={busy()} />
+            </View>
+          </View>
+        ))}
+        {card("Codex pets", "Sprite sheets installed by the Codex desktop app on the Mac.", (
+          <View class="gap-2">
+            <ActionButton label="List pets" onPress={() => void runPhoneMethod("pet/list", {})} disabled={busy()} />
+            {phonePetLines().length ? (
+              <View class="gap-0.5">
+                {phonePetLines().map((name) => (
+                  <Text class="text-[11px] text-muted-foreground">{name}</Text>
+                ))}
+              </View>
+            ) : null}
+          </View>
+        ))}
+        {card("Completion alerts", "Hand this phone's APNs token to the Mac so finished turns can reach it.", (
+          <View class="gap-2">
+            <Editor
+              value={phonePushToken()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="APNs device token"
+              onChange={(event: { value: string }) => phonePushToken.set(event.value)}
+            />
+            <Select
+              items={[
+                { value: "development", title: "development" },
+                { value: "production", title: "production" },
+              ]}
+              value={phonePushEnv()}
+              onChange={(event: { value: string | null }) => phonePushEnv.set(event.value ?? "development")}
+            />
+            <ActionButton label="Register this phone" onPress={() => void registerPhonePushToken()} disabled={busy()} />
+          </View>
+        ))}
+        {card("Bridge replies", "Answers to the calls above, newest last.", (
+          <View class="gap-0.5">
+            {phoneToolLines().length ? (
+              phoneToolLines().map((line) => (
+                <Text class="font-mono text-[10px] text-muted-foreground">{line}</Text>
+              ))
+            ) : (
+              <Text class="text-xs text-muted-foreground">No calls yet.</Text>
+            )}
+          </View>
+        ))}
+      </View>
+    );
+  }
+
   function renderPhone(): JSX.Element {
     const snapshot = phoneSnapshot();
     const tone = phoneTone(snapshot.state);
@@ -1061,6 +1304,7 @@ function App() {
       const selected = phoneSelected();
       return (
         <View class="gap-4">
+          {phoneProblemBanner()}
           {card("Tasks", `${phoneThreads().length} task${phoneThreads().length === 1 ? "" : "s"} on ${snapshot.displayName ?? "the Mac"}`, (
             <View class="gap-2">
               {phoneThreads().length === 0 ? (
@@ -1245,9 +1489,19 @@ function App() {
       );
     }
 
+    if (screen() === "tools") {
+      return (
+        <View class="gap-4">
+          {phoneProblemBanner()}
+          {renderPhoneTools()}
+        </View>
+      );
+    }
+
     if (screen() === "settings") {
       return (
         <View class="gap-4">
+          {phoneProblemBanner()}
           {card("This phone", "Pairing identity and the Mac it trusts.", (
             <DetailList
               rows={[
@@ -1278,6 +1532,7 @@ function App() {
 
     return (
       <View class="gap-4">
+        {phoneProblemBanner()}
         <View class="flex-row items-center justify-between gap-3 rounded-(--radius) border border-border bg-card p-4">
           <View class="flex-1 gap-1">
             <Text class="text-base font-semibold text-card-foreground">{tone.label}</Text>

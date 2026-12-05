@@ -45,6 +45,9 @@ const { createPhoneSession } = await import(path.join(REPO_ROOT, "src/client/pho
 const { generateDeviceIdentity } = await import(path.join(REPO_ROOT, "src/secure/keys.ts"));
 const { parsePairingPayload } = await import(path.join(REPO_ROOT, "src/secure/protocol.ts"));
 const { MemoryTrustedPhoneStore } = await import(path.join(REPO_ROOT, "src/secure/mac.ts"));
+const { createTerminalHandler, createTerminalOperations } = await import(
+  path.join(REPO_ROOT, "src/bridge/terminal.ts")
+);
 
 let failures = 0;
 function check(label, condition, detail = "") {
@@ -245,10 +248,30 @@ try {
     skipCodex ? "skipped" : "no pid",
   );
 
+  // The phone's Tools screen calls bridge-owned subsystems over the same E2EE channel.
+  // A real shell proves the local-handler path travels the Rust relay, not a shortcut.
+  let bridgeRef = null;
+  const terminal = createTerminalOperations({
+    spawn: (command, args, options) => {
+      const child = spawn(command, args, options);
+      return {
+        write: (text) => child.stdin.write(text),
+        kill: () => child.kill(),
+        onStdout: (handler) => child.stdout.on("data", (bytes) => handler(String(bytes))),
+        onStderr: (handler) => child.stderr.on("data", (bytes) => handler(String(bytes))),
+        onExit: (handler) => child.on("exit", (code, signal) => handler({ code, signal })),
+      };
+    },
+    command: "/bin/sh",
+    args: ["-i"],
+    onOutput: (chunk) => bridgeRef?.notifyPhone("remodex/terminal/output", { data: chunk }),
+  });
+
   const bridge = createBridgeSession({
     sessionId,
     relayUrl: wsBase,
     displayName: "Studio Mac",
+    extraHandlers: [createTerminalHandler(terminal)],
     identity: macIdentity.identity,
     trustedPhones: new MemoryTrustedPhoneStore({
       [phoneIdentity.identity.deviceId]: phoneIdentity.identity.publicKeyB64,
@@ -260,6 +283,7 @@ try {
     account: { readStatus: async () => null },
   });
   sessions.push(bridge);
+  bridgeRef = bridge;
   bridge.start();
   await waitFor(() => bridge.status().connectionStatus === "connected", 5000, "bridge relay connection");
   check("bridge connected to the rust relay", bridge.status().connectionStatus === "connected");
@@ -289,6 +313,23 @@ try {
     initialized !== null && initialized !== undefined,
     JSON.stringify(initialized),
   );
+
+  const terminalOutput = [];
+  phone.onNotification((envelope) => {
+    if (envelope.method === "remodex/terminal/output") terminalOutput.push(String(envelope.params?.data ?? ""));
+  });
+  const shellStarted = await phone.rpc.request("terminal/start", {});
+  check("phone started a shell through the Rust relay", shellStarted?.running === true, JSON.stringify(shellStarted));
+  await phone.rpc.request("terminal/write", { data: "echo remodex-e2e-terminal\n" });
+  await waitFor(() => terminalOutput.join("").includes("remodex-e2e-terminal"), 5000, "terminal output");
+  check(
+    "terminal output streamed back to the phone",
+    terminalOutput.join("").includes("remodex-e2e-terminal"),
+    terminalOutput.join("").slice(0, 160),
+  );
+  const shellStatus = await phone.rpc.request("terminal/status", {});
+  check("terminal status reports buffered output", Number(shellStatus?.bufferedChars) > 0, JSON.stringify(shellStatus));
+  await phone.rpc.request("terminal/stop", {});
 
   if (codex) {
     const threads = await phone.listThreads();

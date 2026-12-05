@@ -203,6 +203,25 @@ export function createNshRelayConnector(): RelayConnector {
   };
 }
 
+/** `wss://`/`ws://` connector: the Rust socket first, the host binding as a fallback. */
+export function createPreferredRelayConnector(): RelayConnector {
+  const native = createNativeRelayConnector();
+  const host = createNshRelayConnector();
+  return async (url: string, headers?: Record<string, string>): Promise<RelaySocketLike> => {
+    try {
+      return await native(url, headers ?? {});
+    } catch (nativeError) {
+      // Hosts without the `remodex-native` crate (browser previews, older runtimes) still
+      // work when they expose `websocket`; otherwise report the native failure.
+      try {
+        return await host(url, headers ?? {});
+      } catch {
+        throw nativeError;
+      }
+    }
+  };
+}
+
 /** `fetch` behind the trusted-session resolver's HTTP hook. */
 export function createFetchHttpPost(): HttpPost {
   return async (url, payload) => {
@@ -1006,7 +1025,7 @@ export async function startDesktopBridge(options: {
     identity,
     now,
     codex: codex.io,
-    connector: createNativeRelayConnector(),
+    connector: createPreferredRelayConnector(),
     trustedPhones,
     onTrustedPhoneSaved: (phoneDeviceId: string, publicKey: string) => {
       // Persist on every trust change: a restarted bridge must accept trusted reconnects.

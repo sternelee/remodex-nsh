@@ -476,10 +476,58 @@ pub mod net {
     use std::sync::Mutex;
     use std::time::Duration;
 
+    use std::net::{TcpStream, ToSocketAddrs};
+
     use nsh_core::prelude::*;
     use tungstenite::client::IntoClientRequest;
     use tungstenite::stream::MaybeTlsStream;
-    use tungstenite::{Message, WebSocket};
+    use tungstenite::{Connector, Message, WebSocket};
+
+    /// Opens a TCP stream, runs the WebSocket handshake (plain or TLS), and returns the socket
+    /// with a clone of the TCP stream so the caller can arm a read timeout afterwards.
+    fn open_websocket(
+        url: &str,
+        headers: &[String],
+        connector: Option<Connector>,
+    ) -> Option<(WebSocket<MaybeTlsStream<TcpStream>>, TcpStream)> {
+        let mut request = url.to_string().into_client_request().ok()?;
+        for header in headers {
+            if let Some((name, value)) = header.split_once(':') {
+                let name = name.trim();
+                let value = value.trim();
+                if let (Ok(name), Ok(value)) = (
+                    tungstenite::http::HeaderName::from_bytes(name.as_bytes()),
+                    tungstenite::http::HeaderValue::from_str(value),
+                ) {
+                    request.headers_mut().insert(name, value);
+                }
+            }
+        }
+        let parsed = url::Url::parse(url).ok()?;
+        let secure = match parsed.scheme() {
+            "wss" => true,
+            "ws" => false,
+            _ => return None,
+        };
+        let host = parsed.host_str()?.to_string();
+        let port = parsed.port_or_known_default()?;
+        let mut connected = None;
+        for address in (host.as_str(), port).to_socket_addrs().ok()? {
+            if let Ok(candidate) = TcpStream::connect_timeout(&address, Duration::from_secs(10)) {
+                connected = Some(candidate);
+                break;
+            }
+        }
+        let stream = connected?;
+        let _ = stream.set_nodelay(true);
+        // Generous timeout for the handshake; `connect_with` arms the 1 ms read timeout after.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
+        let control = stream.try_clone().ok()?;
+        // `Plain` keeps `ws://` on the same `MaybeTlsStream` shape as `wss://`.
+        let connector = if secure { connector } else { Some(Connector::Plain) };
+        let websocket = tungstenite::client_tls_with_config(request, stream, None, connector).ok()?.0;
+        Some((websocket, control))
+    }
 
     /// One open WebSocket. `poll` is non-blocking: it returns `None` when nothing arrived yet.
     #[class]
@@ -498,27 +546,21 @@ pub mod net {
         /// Connects with `wss://` or `ws://`. `headers` are `Name: value` pairs, like the relay's
         /// `x-role` header. Returns false when the handshake failed.
         pub fn connect(&self, url: String, headers: Vec<String>) -> bool {
-            let Ok(mut request) = url.clone().into_client_request() else {
+            self.connect_with(url, headers, None)
+        }
+
+        /// `connect` with an optional TLS connector: the app passes `None` (webpki roots), the
+        /// tests pass one that trusts a local certificate authority.
+        ///
+        /// The read timeout is applied to a TCP clone *after* the handshake, so the socket stays
+        /// in blocking mode for writes while every `poll` can return promptly. Without this, a
+        /// `wss://` socket would block forever on an idle relay, because the timeout was only
+        /// set for the plain-text variant.
+        fn connect_with(&self, url: String, headers: Vec<String>, connector: Option<Connector>) -> bool {
+            let Some((websocket, control)) = open_websocket(&url, &headers, connector) else {
                 return false;
             };
-            for header in &headers {
-                if let Some((name, value)) = header.split_once(':') {
-                    let name = name.trim();
-                    let value = value.trim();
-                    if let (Ok(name), Ok(value)) = (
-                        tungstenite::http::HeaderName::from_bytes(name.as_bytes()),
-                        tungstenite::http::HeaderValue::from_str(value),
-                    ) {
-                        request.headers_mut().insert(name, value);
-                    }
-                }
-            }
-            let Ok((websocket, _response)) = tungstenite::connect(request) else {
-                return false;
-            };
-            if let MaybeTlsStream::Plain(stream) = websocket.get_ref() {
-                let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
-            }
+            let _ = control.set_read_timeout(Some(Duration::from_millis(1)));
             let Ok(mut guard) = self.websocket.lock() else {
                 return false;
             };
@@ -527,6 +569,12 @@ pub mod net {
                 *stored = url;
             }
             true
+        }
+
+        /// Test seam: the same TLS path the app uses, with a connector that trusts the test CA.
+        #[cfg(test)]
+        fn connect_for_test(&self, url: String, headers: Vec<String>, connector: Connector) -> bool {
+            self.connect_with(url, headers, Some(connector))
         }
 
         /// The URL this socket was opened with.
@@ -648,5 +696,70 @@ pub mod net {
 
     pub fn io_message(error: IoError) -> String {
         error.to_string()
+    }
+
+    #[cfg(test)]
+    mod tls_tests {
+        use super::*;
+        use rcgen::generate_simple_self_signed;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+        use rustls::{ClientConfig, RootCertStore, ServerConfig};
+        use std::sync::{mpsc, Arc};
+        use std::time::Instant;
+
+        /// A real TLS relay: it greets, then goes idle. Before the timeout fix the client's
+        /// `poll` blocked inside `websocket.read()` forever on this path.
+        #[test]
+        fn wss_poll_returns_while_the_relay_is_idle() {
+            let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+            let certified = generate_simple_self_signed(vec!["localhost".to_string()]).expect("test certificate");
+            let cert_der = CertificateDer::from(certified.cert.der().to_vec());
+            let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(certified.signing_key.serialize_der()));
+
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind test relay");
+            let port = listener.local_addr().expect("test relay address").port();
+            let server_config = ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der.clone()], key_der)
+                .expect("server config");
+
+            std::thread::spawn(move || {
+                let Ok((tcp, _)) = listener.accept() else { return };
+                let Ok(connection) = rustls::ServerConnection::new(Arc::new(server_config)) else { return };
+                let Ok(mut websocket) = tungstenite::accept(rustls::StreamOwned::new(connection, tcp)) else { return };
+                let _ = websocket.send(Message::Text("welcome".into()));
+                let _ = websocket.flush();
+                std::thread::sleep(Duration::from_secs(10));
+            });
+
+            let mut roots = RootCertStore::empty();
+            roots.add(cert_der).expect("trust the test certificate");
+            let client_config = ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+
+            let (sender, receiver) = mpsc::channel();
+            std::thread::spawn(move || {
+                let socket = Socket::new();
+                let connected = socket.connect_for_test(
+                    format!("wss://localhost:{port}"),
+                    vec!["x-role: mac".to_string()],
+                    Connector::Rustls(Arc::new(client_config)),
+                );
+                let first = if connected { socket.poll(3000.0) } else { None };
+                let started = Instant::now();
+                let idle = socket.poll(80.0);
+                let idle_ms = started.elapsed().as_millis();
+                let _ = sender.send((connected, first, idle, idle_ms));
+            });
+
+            let (connected, first, idle, idle_ms) = receiver
+                .recv_timeout(Duration::from_secs(10))
+                .expect("a wss poll must return; a blocking read on the TLS stream would hang here");
+            assert!(connected, "the wss handshake should succeed against the test relay");
+            assert_eq!(first.as_deref(), Some("welcome"));
+            assert!(idle.is_none(), "an idle TLS socket must report no message");
+            assert!(idle_ms < 2000, "the idle poll must not block, took {idle_ms} ms");
+        }
     }
 }

@@ -62,7 +62,9 @@ export function createNativeRelayConnector(options: NativeConnectorOptions = {})
       },
       async read(): Promise<string | Uint8Array | null> {
         while (!closed) {
-          const text = socket.poll(pollMs);
+          // Non-blocking poll: the Rust read timeout bounds one syscall (about 1 ms), then the
+          // await below yields. An idle encrypted link therefore never parks the render loop.
+          const text = socket.poll(0);
           if (typeof text === "string") return text;
           if (!socket.isOpen()) {
             finish(closeCode ?? 1000, closeReason ?? "closed");

@@ -5,11 +5,10 @@
 import { createThreadModel } from "../client/thread-model";
 import { exists, mkdir, readFile, writeFile } from "fs/promises";
 import {
-  createFetchHttpPost,
-  createNshRelayConnector,
+  createPreferredRelayConnector,
   desktopDataDir,
 } from "../bridge/desktop";
-import { createNativeHttpPost, createNativeRelayConnector } from "../relay/native-connector";
+import { createNativeHttpPost } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile } from "./phone-controller";
@@ -19,8 +18,15 @@ export const PHONE_PREVIEW_NOTICE =
 
 const PROFILE_FILE = "phone-profile.json";
 
-/** Builds the live phone controller, or null when the host cannot run it. */
-export async function createLivePhoneController(): Promise<PhoneUiController | null> {
+/** What the phone role got on this host: a live controller, or why it could not be built. */
+export interface LivePhoneSetup {
+  controller: PhoneUiController | null;
+  /** Human-readable reason the live link is missing; null when `controller` is live. */
+  problem: string | null;
+}
+
+/** Builds the live phone controller, reporting (not hiding) why it is unavailable. */
+export async function createLivePhoneController(): Promise<LivePhoneSetup> {
   try {
     const dataDir = desktopDataDir();
     const file = `${dataDir}/${PROFILE_FILE}`;
@@ -35,15 +41,19 @@ export async function createLivePhoneController(): Promise<PhoneUiController | n
       },
     );
     const profile = await createPhoneProfile(store);
-    return createPhoneController({
-      profile,
-      store,
-      connector: createNativeRelayConnector(),
-      post: createNativeHttpPost(),
-      reconnect: true,
-    });
-  } catch {
-    return null;
+    return {
+      controller: createPhoneController({
+        profile,
+        store,
+        connector: createPreferredRelayConnector(),
+        post: createNativeHttpPost(),
+        reconnect: true,
+      }),
+      problem: null,
+    };
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    return { controller: null, problem: `Live phone link unavailable on this host: ${detail}` };
   }
 }
 

@@ -135,8 +135,12 @@ code means "someone else owns this session". Send calls made while offline queue
 - `memory-relay.ts` — an in-process relay used by tests and previews. It reproduces the
   production rules that matter: a phone connecting with no Mac gets `4002`, a second Mac
   replaces the first (`4001`), a second phone replaces the first (`4003`).
-- `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account) and
-  `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the "This iPhone" switch.
+- `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account, plus a generic
+  `request(method, params)` used by the phone Tools tab for git, shell, voice, pets, OpenCode and
+  APNs registration) and `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the
+  "This iPhone" switch. `createLivePhoneController()` returns `{controller, problem}`: when host
+  capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
+  instead of silently pretending to be live.
 
 ## Testing strategy (258 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
 
@@ -224,7 +228,7 @@ grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push
 | `src/bridge/live-mirror.ts` | follows the desktop rollout tail for a thread and pushes only unseen messages to the phone (`remodex/history/appended`) — the shared-history behaviour the desktop IPC used to provide |
 | `src/bridge/history.ts` | rollout JSONL → ordered messages (chat / thinking / tool call), used by the mirror and by tests |
 | `src/bridge/launch-agent.ts` | LaunchAgent plist + `install`/`uninstall`/`status` (the `remodex up` equivalent, `launchctl bootstrap gui/<uid>`) |
-| `src/relay/native-connector.ts` | relay socket and HTTPS resolve through the Rust core (`Socket`/`Http`), so the phone role also runs where `websocket`/`fetch` bindings are missing |
+| `src/relay/native-connector.ts` | relay socket and HTTPS resolve through the Rust core (`Socket`/`Http`), so the phone role also runs where `websocket`/`fetch` bindings are missing; `Socket::poll(0)` makes each idle read a bounded syscall instead of a blocking wait |
 | `src/bridge/terminal.ts` | shell (`/bin/zsh -i`) behind `terminal/start|write|stop|status`; output is streamed to the phone as `remodex/terminal/output` |
 | `src/bridge/threads.ts` | bridge-owned thread/account/desktop actions: archive, unarchive, fork, generateTitle, turns list, local search, goals, account login/cancel/logout (auth URL never leaves the Mac), activity, desktop preferences and display wake |
 
@@ -246,6 +250,14 @@ crate for everything that touches bytes on the wire.
 before the relay client starts, so production traffic is Rust-sealed. Parity is enforced by
 `tests/secure-backend.test.ts` (identical SHA-256, nonce bytes, transcript bytes, HKDF keys,
 ciphertext and tag; cross-decryption in both directions) and by `cargo test` in the crate.
+
+`Socket` (tungstenite) opens `ws://` and `wss://` alike, arms a 1 ms TCP read timeout **after** the
+TLS handshake (a duplicated fd shares the socket option, so writes stay blocking), and `poll` maps a
+timeout to `null` rather than an error. `tls_tests::wss_poll_returns_while_the_relay_is_idle` runs a
+real rustls server that sends one frame and then sleeps, and fails if the timeout is removed.
+
+`desktop.ts` uses `createPreferredRelayConnector()`: the Rust socket first, an `nsh` WebSocket
+connector as fallback, so a host without either reports why instead of hanging the render loop.
 
 Ed25519 identity keys and the X25519 agreement stay on WebCrypto because nsh hands keys out
 through that API; the Rust crate re-implements those primitives too and the parity tests cover

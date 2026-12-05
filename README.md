@@ -29,23 +29,25 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Workspace reads (`workspace/readFile`, `readImage`) | `src/bridge/workspace.ts` | ✅ 6 tests |
 | Project folder picker (`project/*`) and context-window usage from rollout JSONL | `src/bridge/project.ts`, `rollout.ts` | ✅ 14 tests |
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `desktop.ts` | ✅ 3 end-to-end tests |
-| Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 14 UI tests |
+| Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 11 App tests |
 | **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 4 controller tests |
 | Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 20 cargo tests + e2e |
 | Phone thread model (event soup → ordered messages, plan, prompts, token usage, diffs) | `src/client/thread-model.ts` | ✅ 6 tests |
 | Phone screens (search, kinds, plan, steer, settings, feed) | `src/ui/phone-views.ts`, `src/ui/phone-controller.ts` | ✅ 8 tests |
 | Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
 | Phone actions: image attachments (`{type:"image", url}`), prompt answers and approvals as JSON-RPC results, queueing that drains on turn end, steer with `expectedTurnId` | `src/ui/phone-controller.ts`, `src/client/phone-session.ts` | ✅ 4 tests |
-| Bridge tool screen: git status/diff (DiffView)/log, pets, OpenCode models, voice transcription, push registration, shell start/stop, photo-library picker, bridge log | `App.tsx` | ✅ 1 UI test |
+| Bridge tool screen: git status/diff (DiffView)/log, pets, OpenCode models, voice transcription, push registration, shell start/stop, photo-library picker, bridge log | `App.tsx` | ✅ 2 UI tests |
 | Shell on the Mac behind `terminal/start|write|stop|status`, output streamed as `remodex/terminal/output` | `src/bridge/terminal.ts` | ✅ 2 tests |
 | In-process relay for tests and previews (4001/4002/4003 semantics) | `src/client/memory-relay.ts` | ✅ covered by the client tests |
-| Phone role in the same window (Pair / Tasks / Account, answer + approval controls, image data-URL attachment, notification feed) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 3 UI tests |
+| Phone role in the same window (Pair / Tasks / Tools / Account, answer + approval controls, image data-URL attachment, notification feed) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 11 App tests |
+| Phone Tools tab: git status/diff/branches/log/commit/pull/push, shell start/write/stop with streamed `remodex/terminal/output`, voice transcribe/prewarm/auth, Codex pets, OpenCode models/health, APNs registration — every call travels the E2EE channel to a bridge handler, and an unpaired phone says so instead of faking a reply | `App.tsx`, `tests/phone-tools.test.ts` | ✅ 3 channel tests + 2 App tests |
+| `wss://` relay socket on every host (Rust tungstenite, non-blocking `poll(0)` read loop, TCP read timeout armed after the TLS handshake) with an `nsh` WebSocket fallback when the native crate is unavailable | `ext/remodex-native/src/lib.rs`, `src/relay/native-connector.ts`, `src/bridge/desktop.ts` | ✅ real-TLS Rust test |
 | Thread/account/desktop actions answered on the Mac (`thread/archive|unarchive|fork|generateTitle|turns/list|search|goal/*`, `account/login/start|cancel|logout|openOnMac`, `remodex/activity/*`, `desktop/preferences/*`, `desktop/wakeDisplay`) | `src/bridge/threads.ts` | ✅ 5 tests |
 | LaunchAgent (`remodex up` equivalent): plist, install/uninstall/status | `src/bridge/launch-agent.ts` | ✅ 2 tests |
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **258 passed / 0 failed** across 28 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **264 passed / 0 failed** across 30 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -53,7 +55,7 @@ prove the moving parts against the original implementation and against each othe
 | --- | --- | --- |
 | Interop | `node --experimental-strip-types tools/interop-harness.mjs` | handshake, envelopes, replay and reconnect against the original `secure-transport.js` |
 | End-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | Rust relay + real sockets + real `codex app-server` + bridge + phone role |
-| Rust | `cargo test` in `relay-server/` and `ext/remodex-native/` | relay wire protocol (20 tests) and wire core (8 tests) |
+| Rust | `cargo test` in `relay-server/` and `ext/remodex-native/` | relay wire protocol (20 tests) and wire core incl. a real-TLS idle-read test (9 tests) |
 
 ## Coverage of the original project
 
@@ -91,12 +93,12 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 258 passed / 0 failed, 28 files (6 consecutive runs) |
-| nsh bundle | `nsh build` | 425 KB JS + 1.1 MB bytecode |
-| Rust wire core | `cargo test` in `ext/remodex-native` | 8 passed |
+| nsh test suite | `nsh test` | 264 passed / 0 failed, 30 files (repeated clean runs) |
+| nsh bundle | `nsh build` | 440 KB JS + 1.2 MB bytecode |
+| Rust wire core | `cargo test` in `ext/remodex-native` | 9 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Byte-level interop with the shipping bridge | `node --experimental-strip-types tools/interop-harness.mjs` | passed |
-| Live end-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | passed: Rust relay + real `codex app-server` + nsh bridge + phone, trusted resolve, **bridge restart from the saved trusted map** |
+| Live end-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | passed: Rust relay + real `codex app-server` + nsh bridge + phone, a **phone-driven shell** over the relay, trusted resolve, **bridge restart from the saved trusted map** |
 | iOS simulator | `nsh run --target ios` | Rust crate + App.tsx + iOS host build, "iPhone 17 Pro Max connected" |
 
 Not executable in this environment, and therefore not claimed as verified: APNs delivery (needs

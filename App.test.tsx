@@ -129,3 +129,40 @@ test("the tools screen exposes git, pets, voice and push actions", async () => {
     expect(texts.includes(label)).toBe(true);
   }
 });
+
+test("the phone tools screen drives git, shell, voice, pets and push", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tools");
+  await app.waitUntil(() => app.texts().some((text) => text === "Git from this phone"));
+  const texts = app.texts().join("\n");
+  for (const label of [
+    "Git from this phone",
+    "Shell on the Mac",
+    "Voice",
+    "Codex pets",
+    "Completion alerts",
+    "Send command",
+    "Register this phone",
+    "Commit changes",
+    "List pets",
+  ]) {
+    expect(texts.includes(label)).toBe(true);
+  }
+
+  // The Tools tab is phone-only navigation, so the Mac-only entries must not bleed over.
+  expect(texts.includes("OpenCode models")).toBe(false);
+});
+
+test("the phone says why a live link is missing instead of silently previewing", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Live phone link unavailable")));
+  const texts = app.texts().join("\n");
+  expect(texts.includes("Live phone link unavailable")).toBe(true);
+  expect(texts.includes("nothing is sent to a Mac from this host")).toBe(true);
+});

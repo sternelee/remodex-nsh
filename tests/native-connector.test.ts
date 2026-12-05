@@ -4,11 +4,13 @@ import { createNativeHttpPost, createNativeRelayConnector, headerLines } from ".
 function fakeSocket(script: string[]) {
   const sent: string[] = [];
   const closes: Array<{ code: number; reason: string }> = [];
+  const pollTimeouts: number[] = [];
   let connected = true;
   let open = false;
   return {
     sent,
     closes,
+    pollTimeouts,
     socket: {
       connect: (url: string, headers: string[]) => {
         expect(url).toBe("wss://relay.example/relay/session_1?role=iphone");
@@ -17,7 +19,10 @@ function fakeSocket(script: string[]) {
         open = true;
         return true;
       },
-      poll: () => script.shift() ?? null,
+      poll: (timeoutMs: number) => {
+        pollTimeouts.push(timeoutMs);
+        return script.shift() ?? null;
+      },
       send: (text: string) => {
         sent.push(text);
         return true;
@@ -39,6 +44,8 @@ test("the native connector writes, reads and closes like the host bindings", asy
   });
   const socket = await connector("wss://relay.example/relay/session_1?role=iphone", { "x-role": "iphone" });
   expect(await socket.read()).toBe('{"kind":"serverHello"}');
+  // A blocking poll would park the JS thread; the connector must ask for a non-blocking read.
+  expect(rig.pollTimeouts.every((timeout) => timeout === 0)).toBe(true);
   await socket.write("hello");
   expect(rig.sent[0]).toBe("hello");
   await socket.close(1000, "done");

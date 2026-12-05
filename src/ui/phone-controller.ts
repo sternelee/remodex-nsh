@@ -159,7 +159,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
               ? "Action finished"
               : method === "remodex/runtimeSettings/updated"
                 ? "Task settings updated"
-                : method;
+                : method === "remodex/terminal/output"
+                  ? (typeof params.data === "string" ? params.data.trimEnd() : "")
+                  : method;
     feed.unshift({ method, summary });
     if (feed.length > 50) feed.pop();
     if ((method === "turn/completed" || method === "turn/failed") && threadId) {
