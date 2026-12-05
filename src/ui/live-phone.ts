@@ -9,6 +9,7 @@ import {
   createNshRelayConnector,
   desktopDataDir,
 } from "../bridge/desktop";
+import { createNativeHttpPost, createNativeRelayConnector } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile } from "./phone-controller";
@@ -37,8 +38,8 @@ export async function createLivePhoneController(): Promise<PhoneUiController | n
     return createPhoneController({
       profile,
       store,
-      connector: createNshRelayConnector(),
-      post: createFetchHttpPost(),
+      connector: createNativeRelayConnector(),
+      post: createNativeHttpPost(),
       reconnect: true,
     });
   } catch {
@@ -127,6 +128,7 @@ export function previewPhoneController(): PhoneUiController {
     },
     notificationFeed: () => [],
     pendingRequests: () => [],
+    request: () => Promise.reject(new Error(PHONE_PREVIEW_NOTICE)),
     onPendingChange: () => {},
     openThreadModel: () => null,
     openThread: async (threadId) => {

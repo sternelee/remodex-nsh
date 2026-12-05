@@ -211,6 +211,7 @@ function App() {
   const phoneSteer = signal("");
   const phoneModel = signal("");
   const phoneEffort = signal("");
+  const phoneGoal = signal("");
   const phonePrompt = signal("");
   const phoneImage = signal("");
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
@@ -601,6 +602,40 @@ function App() {
     }
   }
 
+  async function setPhoneGoal(): Promise<void> {
+    const active = phone();
+    const thread = phoneSelected();
+    if (!active || !thread) return;
+    const objective = phoneGoal().trim();
+    if (!objective) {
+      phoneNotice.set("Type the goal objective first.");
+      return;
+    }
+    try {
+      await active.request("thread/goal/set", {
+        threadId: thread.id,
+        objective,
+        status: "active",
+      });
+      phoneNotice.set("Goal saved on the Mac.");
+    } catch (error) {
+      phoneNotice.set(`Goal failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** The Codex app on the Mac takes the thread over; the phone keeps mirroring it. */
+  async function continueOnDesktop(): Promise<void> {
+    const active = phone();
+    const thread = phoneSelected();
+    if (!active || !thread) return;
+    try {
+      await active.request("desktop/continueOnDesktop", { threadId: thread.id });
+      phoneNotice.set("Handed this task to the Codex app on your Mac.");
+    } catch (error) {
+      phoneNotice.set(`Handoff failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async function applyPhoneThreadSettings(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -902,7 +937,7 @@ function App() {
         {card("Codex pets", "Sprite sheets the Codex desktop app installed on this Mac.", (
           <View class="flex-row gap-2">
             <ActionButton label="List pets" onPress={() => void runBridgeMethod("pet/list", {})} disabled={busy()} />
-            <ActionButton label="OpenCode models" onPress={() => void runBridgeMethod("opencode/models", {})} disabled={busy()} />
+            <ActionButton label="OpenCode models" onPress={() => void runBridgeMethod("remodex/opencode/models", {})} disabled={busy()} />
           </View>
         ))}
         {card("Voice", "Transcribe WAV (24 kHz mono) or M4A audio on the Mac.", (
@@ -1189,7 +1224,18 @@ function App() {
                     />
                   </View>
                   <View class="flex-row gap-2">
+                    <Editor
+                      value={phoneGoal()}
+                      language="plaintext"
+                      lineNumbers={false}
+                      placeholder="goal for this task (objective the Mac agent keeps in view)"
+                      onChange={(event: { value: string }) => phoneGoal.set(event.value)}
+                    />
+                  </View>
+                  <View class="flex-row gap-2">
                     <ActionButton label="Apply task settings" onPress={() => void applyPhoneThreadSettings()} disabled={busy()} />
+                    <ActionButton label="Set goal" onPress={() => void setPhoneGoal()} disabled={busy()} />
+                    <ActionButton label="Continue on desktop" onPress={() => void continueOnDesktop()} disabled={busy()} />
                   </View>
                 </View>
               ))

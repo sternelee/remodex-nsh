@@ -32,7 +32,9 @@ fn native(registry: &mut Registry) {
         .module::<Codec>()
         .module::<Gateway>()
         .class::<AeadKey>()
-        .class::<SecureSession>();
+        .class::<SecureSession>()
+        .class::<net::Socket>()
+        .class::<net::Http>();
 }
 
 fn b64(bytes: &[u8]) -> String {
@@ -463,5 +465,188 @@ mod tests {
         let salt = [1u8; 32];
         let hex = Gateway::hkdf_hex(secret.to_vec(), salt.to_vec(), "remodex|phoneToMac".to_string());
         assert_eq!(hex.len(), 64);
+    }
+}
+
+/// Networking that works on every nsh host, including iOS and Android where the host's
+/// `websocket`/`fetch` bindings are desktop-only. The relay client and the trusted-session
+/// resolve both go through here, so the phone role is not a desktop-only demo.
+pub mod net {
+    use std::io::Error as IoError;
+    use std::sync::Mutex;
+    use std::time::Duration;
+
+    use nsh_core::prelude::*;
+    use tungstenite::client::IntoClientRequest;
+    use tungstenite::stream::MaybeTlsStream;
+    use tungstenite::{Message, WebSocket};
+
+    /// One open WebSocket. `poll` is non-blocking: it returns `None` when nothing arrived yet.
+    #[class]
+    pub struct Socket {
+        websocket: Mutex<Option<WebSocket<MaybeTlsStream<std::net::TcpStream>>>>,
+        url: Mutex<String>,
+    }
+
+    #[class]
+    impl Socket {
+        /// A socket with no connection yet; call `connect`.
+        pub fn new() -> Self {
+            Self { websocket: Mutex::new(None), url: Mutex::new(String::new()) }
+        }
+
+        /// Connects with `wss://` or `ws://`. `headers` are `Name: value` pairs, like the relay's
+        /// `x-role` header. Returns false when the handshake failed.
+        pub fn connect(&self, url: String, headers: Vec<String>) -> bool {
+            let Ok(mut request) = url.clone().into_client_request() else {
+                return false;
+            };
+            for header in &headers {
+                if let Some((name, value)) = header.split_once(':') {
+                    let name = name.trim();
+                    let value = value.trim();
+                    if let (Ok(name), Ok(value)) = (
+                        tungstenite::http::HeaderName::from_bytes(name.as_bytes()),
+                        tungstenite::http::HeaderValue::from_str(value),
+                    ) {
+                        request.headers_mut().insert(name, value);
+                    }
+                }
+            }
+            let Ok((websocket, _response)) = tungstenite::connect(request) else {
+                return false;
+            };
+            if let MaybeTlsStream::Plain(stream) = websocket.get_ref() {
+                let _ = stream.set_read_timeout(Some(Duration::from_millis(1)));
+            }
+            let Ok(mut guard) = self.websocket.lock() else {
+                return false;
+            };
+            *guard = Some(websocket);
+            if let Ok(mut stored) = self.url.lock() {
+                *stored = url;
+            }
+            true
+        }
+
+        /// The URL this socket was opened with.
+        #[getter]
+        pub fn url(&self) -> String {
+            self.url.lock().map(|value| value.clone()).unwrap_or_default()
+        }
+
+        /// Reads one message. `timeout_ms` bounds the wait; `None` means "nothing yet".
+        pub fn poll(&self, timeout_ms: f64) -> Option<String> {
+            let mut guard = self.websocket.lock().ok()?;
+            let websocket = guard.as_mut()?;
+            let deadline = std::time::Instant::now()
+                + Duration::from_millis(if timeout_ms > 0.0 { timeout_ms as u64 } else { 0 });
+            loop {
+                match websocket.read() {
+                    Ok(Message::Text(text)) => return Some(text.to_string()),
+                    Ok(Message::Binary(bytes)) => return Some(String::from_utf8_lossy(&bytes).to_string()),
+                    Ok(Message::Close(_)) => {
+                        *guard = None;
+                        return None;
+                    }
+                    Ok(_) => {}
+                    Err(tungstenite::Error::Io(error))
+                        if matches!(
+                            error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        if std::time::Instant::now() >= deadline {
+                            return None;
+                        }
+                        std::thread::sleep(Duration::from_millis(2));
+                    }
+                    Err(_) => {
+                        *guard = None;
+                        return None;
+                    }
+                }
+            }
+        }
+
+        /// Sends a text frame; false when the socket is gone.
+        pub fn send(&self, text: String) -> bool {
+            let Ok(mut guard) = self.websocket.lock() else {
+                return false;
+            };
+            let Some(websocket) = guard.as_mut() else {
+                return false;
+            };
+            websocket.send(Message::Text(text.into())).is_ok()
+        }
+
+        /// Closes with the relay's close code so the peer sees the same reason it would natively.
+        pub fn close(&self, code: f64, reason: String) {
+            let Ok(mut guard) = self.websocket.lock() else {
+                return;
+            };
+            if let Some(websocket) = guard.as_mut() {
+                let code = if (1000.0..5000.0).contains(&code) { code as u16 } else { 1000 };
+                let _ = websocket.close(Some(tungstenite::protocol::CloseFrame {
+                    code: tungstenite::protocol::frame::coding::CloseCode::from(code),
+                    reason: reason.into(),
+                }));
+                let _ = websocket.flush();
+            }
+            *guard = None;
+        }
+
+        /// True while the socket is open.
+        pub fn is_open(&self) -> bool {
+            match self.websocket.lock() {
+                Ok(guard) => guard.is_some(),
+                Err(_) => false,
+            }
+        }
+    }
+
+    /// HTTPS for the trusted-session resolve and the transcription upload.
+    #[class]
+    pub struct Http;
+
+    #[class]
+    impl Http {
+        /// A stateless HTTPS client.
+        pub fn new() -> Self {
+            Http
+        }
+
+        /// A blocking HTTPS POST. Returns `status` and `body` as one string: `"<status>\n<body>"`.
+        pub fn post(&self, url: String, headers: Vec<String>, body: String) -> String {
+            let Ok(client) = reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(30))
+                .build()
+            else {
+                return "0\nHTTP client failed".to_string();
+            };
+            let mut request = client.post(&url).header("content-type", "application/json").body(body);
+            for header in &headers {
+                if let Some((name, value)) = header.split_once(':') {
+                    request = request.header(name.trim(), value.trim());
+                }
+            }
+            let Ok(response) = request.send() else {
+                return "0\nHTTP request failed".to_string();
+            };
+            let status = response.status().as_u16();
+            let text = response.text().unwrap_or_default();
+            format!("{status}\n{text}")
+        }
+
+    }
+
+    /// Reads `TEXT\n<body>` style replies without pulling in a JSON dependency here.
+    /// Splits `"<status>\n<body>"`.
+    pub fn split_status(reply: String) -> Vec<String> {
+        reply.splitn(2, '\n').map(|part| part.to_string()).collect()
+    }
+
+    pub fn io_message(error: IoError) -> String {
+        error.to_string()
     }
 }

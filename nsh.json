@@ -15,24 +15,31 @@
     },
     "process": {
       "execute": [
+        "caffeinate",
         "codex",
-        "git",
         "echo",
-        "gh"
+        "gh",
+        "git",
+        "launchctl",
+        "open",
+        "opencode",
+        "sh",
+        "zsh"
       ],
       "env": [
         "HOME",
         "PATH",
-        "USERPROFILE",
-        "SystemRoot"
+        "SystemRoot",
+        "USERPROFILE"
       ]
     },
     "network": {
       "hosts": [
-        "relay.remodex.dev",
         "*.remodex.dev",
+        "127.0.0.1",
+        "chatgpt.com",
         "localhost",
-        "127.0.0.1"
+        "relay.remodex.dev"
       ],
       "sockets": [
         "127.0.0.1:9001"

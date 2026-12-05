@@ -45,7 +45,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **253 passed / 0 failed** across 26 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **256 passed / 0 failed** across 27 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -117,8 +117,12 @@ two backends to be byte-identical. Long-lived Ed25519 identity keys and X25519 a
 the host's WebCrypto because nsh exposes keys through that API; everything after the key
 exchange is Rust.
 
-`process`, `websocket` and `fetch` are **desktop-only** capabilities. Under `nsh test` (headless)
-they are unavailable, so every host-dependent piece is injected (`RelayConnector`, `CodexSpawn`,
+`process`, `websocket` and `fetch` are **host** capabilities: absent under `nsh test` (headless) and
+not exposed on every host (iOS ships the UI host without them). That is why the relay socket and the
+trusted-session resolve go through the **Rust** core instead (`ext/remodex-native` `Socket`/`Http`,
+bound by `src/relay/native-connector.ts`): one implementation that runs everywhere the Rust host
+runs, including the iOS simulator. The host bindings stay as a fallback in `src/bridge/desktop.ts`.
+Every host-dependent piece is injected (`RelayConnector`, `CodexSpawn`,
 `HttpPost`, `GitRunner`, `WorkspaceFileSystem`, `ProjectFileSystem`, `RolloutFileSystem`,
 `ExecSpawner`) and tests use fakes. `codex` covers both `codex app-server` and the
 `codex exec` draft helper; `gh` is used only for `git/createPullRequest`. The UI detects a missing
@@ -140,7 +144,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # iOS Simulator host (verified: builds + connects)
 nsh run --target web
 
-nsh test                # 253 tests, headless, no capabilities needed
+nsh test                # 256 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787
@@ -170,6 +174,34 @@ node --experimental-strip-types tools/interop-harness.mjs
 
 Any drift in the transcript layout, nonce construction, HKDF info strings or frame envelope makes
 this harness fail, which is why it is the gate for protocol work.
+
+## Not in this build (and why)
+
+| Original surface | Status here |
+| --- | --- |
+| Camera QR capture | Not possible: nsh exposes the photo library (`Picker.pickImages`), not a camera stream. Pairing is the payload as text (or a signed trusted resolve). |
+| Home-screen widgets, StoreKit payments | nsh has no widget or payments API. |
+| Animated pet atlases | `pet/list` and `pet/read` return manifests and sprite data URLs; the UI does not animate atlases. |
+| APNs delivery | Implemented in `relay-server/src/push.rs`; delivery needs `REMODEX_APNS_KEY_ID`, `REMODEX_APNS_TEAM_ID`, `REMODEX_APNS_PRIVATE_KEY` (or `_PATH`) and `REMODEX_APNS_TOPIC`. |
+| Codex desktop IPC | Replaced by the bridge's own rollout tail (`src/bridge/live-mirror.ts`) pushed as `remodex/history/appended`; `desktop/continueOnDesktop` hands a task back with `open -a Codex`. |
+
+Everything else the shipping app calls is answered: pairing/E2EE, threads and turns, goals
+(`thread/goal/get|set|clear` with `{objective, status, tokenBudget}`), attachments, approvals and
+prompts, git (worktrees and PR drafts included), workspace reads and checkpoints, pets, voice, push
+registration, `remodex/opencode/models`, `desktop/preferences/update`, `desktop/wakeDisplay`,
+`desktop/continueOnDesktop`, and the shell behind `terminal/*`.
+
+### Capabilities
+
+`nsh.json` grants what those paths need:
+
+- `process.execute`: `codex`, `git`, `gh`, `zsh`, `sh`, `opencode`, `caffeinate`, `open`, `launchctl`, `echo`
+- `fs.read`: `${homeDir}`, `${dataDir}`; `fs.write`: `${dataDir}`
+- `network.hosts`: `relay.remodex.dev`, `*.remodex.dev`, `chatgpt.com`, `localhost`, `127.0.0.1`
+
+The relay socket and HTTPS resolve use the Rust `Socket`/`Http` classes
+(`src/relay/native-connector.ts`), so they also work on hosts whose `websocket`/`fetch` bindings are
+missing — including the iOS simulator build verified below.
 
 ## Read next
 

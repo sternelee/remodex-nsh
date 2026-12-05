@@ -14,7 +14,7 @@ function recorder() {
     if (method === "thread/fork") return { thread: { id: "thread_new" } };
     if (method === "thread/generateTitle") return { title: "Fix the build" };
     if (method === "thread/turns/list") return { turns: [{ id: "turn_1" }], nextCursor: "cursor_2" };
-    if (method === "thread/goal/read") return { text: "ship it" };
+    if (method === "thread/goal/get") return { goal: { objective: "ship it", status: "active" } };
     if (method === "account/login/start") return { loginId: "login_1", authUrl: "https://auth/secret" };
     return {};
   };
@@ -46,7 +46,7 @@ test("thread archive, fork, title and turns map app-server results", async () =>
 });
 
 test("thread search filters locally and goals read/set/clear", async () => {
-  const { request } = recorder();
+  const { calls, request } = recorder();
   const threads = createThreadOperations({ request });
   const list: JsonValue[] = [
     { id: "a", title: "Fix the build" },
@@ -57,6 +57,7 @@ test("thread search filters locally and goals read/set/clear", async () => {
 
   const read = (await threads.goal("thread_1", "read")) as { goal: JsonValue };
   expect(JSON.stringify(read.goal)).toContain("ship it");
+  expect(calls.at(-1)?.method).toBe("thread/goal/get");
   const cleared = (await threads.goal("thread_1", "clear")) as { goal: JsonValue };
   expect(cleared.goal).toBe(null);
 });

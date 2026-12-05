@@ -21,6 +21,7 @@ import type { BridgeCodexIo } from "./session";
 import { createBridgeSession } from "./session";
 import type { BridgeSession } from "./session";
 import type { RelayConnector, RelaySocketLike } from "../relay/client";
+import { createNativeHttpPost, createNativeRelayConnector } from "../relay/native-connector";
 import type { HttpPost } from "../relay/trusted-session";
 import { createGitOperations } from "./git";
 import { createSubsystemHandlers } from "./local-handlers";
@@ -876,7 +877,7 @@ export async function startDesktopBridge(options: {
     sessionId: settings.sessionId,
     notificationSecret: notificationSecret,
     post: async (url, payload) => {
-      const response = await createFetchHttpPost()(url, payload as JsonValue);
+      const response = await createNativeHttpPost()(url, payload as JsonValue);
       return { status: response.status, body: (response.body ?? {}) as JsonValue };
     },
   });
@@ -939,6 +940,11 @@ export async function startDesktopBridge(options: {
     wakeDisplay: async () => {
       await process.run("caffeinate", ["-u", "-t", "60"]);
     },
+    continueOnDesktop: async (threadId: string) => {
+      // Hand the task back to the Codex app on this Mac: it owns the thread from here.
+      await process.run("open", ["-a", "Codex"]);
+      return { success: true, threadId };
+    },
   });
 
   const terminal = createTerminalOperations({
@@ -989,7 +995,7 @@ export async function startDesktopBridge(options: {
     identity,
     now,
     codex: codex.io,
-    connector: createNshRelayConnector(),
+    connector: createNativeRelayConnector(),
     trustedPhones,
     notificationSecret,
     onCodexOutbound: (raw) => {

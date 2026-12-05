@@ -24,7 +24,7 @@ import { VOICE_METHODS } from "./voice";
 import type { PushServiceClient } from "./push";
 import { createNotificationsHandler } from "./push";
 import type { OpencodeRuntime } from "./opencode";
-import { OPENCODE_METHODS } from "./opencode";
+import { OPENCODE_METHODS, OPENCODE_MODELS_METHOD } from "./opencode";
 import type { HandoffOperations } from "./handoff";
 import { HANDOFF_METHOD } from "./handoff";
 
@@ -321,7 +321,7 @@ export function createOpencodeHandler(runtime: OpencodeRuntime): BridgeHandler {
     const method = request.method ?? "";
     if (!OPENCODE_METHODS.includes(method)) return false;
     const work = (async () => {
-      if (method === "opencode/models") {
+      if (method === "opencode/models" || method === OPENCODE_MODELS_METHOD) {
         return { models: await runtime.listModels() };
       }
       return await runtime.health();

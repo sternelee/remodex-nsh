@@ -10,7 +10,9 @@ import { asArray, asObject, asTrimmedString, isJsonObject } from "../core/json";
 export const OPENCODE_THREAD_PREFIX = "opencode:";
 export const OPENCODE_SERVER_HOST = "127.0.0.1";
 export const OPENCODE_START_TIMEOUT_MS = 15_000;
-export const OPENCODE_METHODS = ["opencode/models", "opencode/health"];
+/** The shipping iPhone app asks for `remodex/opencode/models`; `opencode/models` is the alias. */
+export const OPENCODE_MODELS_METHOD = "remodex/opencode/models";
+export const OPENCODE_METHODS = [OPENCODE_MODELS_METHOD, "opencode/models", "opencode/health"];
 
 export interface OpencodeServer {
   baseUrl: string;

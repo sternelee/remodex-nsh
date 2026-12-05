@@ -75,6 +75,8 @@ export interface PhoneUiController {
   resolveApproval(threadId: string, requestId: string, decision: "approve" | "deny"): Promise<void>;
   /** Server-initiated requests (approvals, prompts) still awaiting an answer. */
   pendingRequests(): Array<{ id: string; method: string; params: JsonValue }>;
+  /** Any bridge method the phone acts on directly (goals, desktop handoff, git, pets). */
+  request(method: string, params?: JsonValue): Promise<JsonValue>;
   /** Fires whenever a server request arrives or is answered, so the UI can re-render. */
   onPendingChange(handler: () => void): void;
   /** Prompts typed while a turn was running, drained by the next send. */
@@ -424,6 +426,12 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     },
     queuedPrompts: (threadId) => [...(queued.get(threadId) ?? [])],
     pendingRequests: () => (session ? session.pendingRequests() : []),
+    request: (method: string, params?: JsonValue) => {
+      if (!session || snapshot.state !== "encrypted") {
+        return Promise.reject(new Error("This phone is not connected to a Mac yet."));
+      }
+      return session.rpc.request(method, params);
+    },
     onPendingChange: (handler) => {
       pendingHandlers.push(handler);
     },

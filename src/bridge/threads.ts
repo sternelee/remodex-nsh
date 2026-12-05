@@ -14,6 +14,7 @@ export const THREAD_LOCAL_METHODS = [
   "thread/generateTitle",
   "thread/turns/list",
   "thread/search",
+  "thread/goal/get",
   "thread/goal/read",
   "thread/goal/set",
   "thread/goal/clear",
@@ -28,10 +29,20 @@ export const ACCOUNT_LOCAL_METHODS = [
 
 export const ACTIVITY_LOCAL_METHODS = ["remodex/activity/read", "turn/activity"] as const;
 
+/** Method names the app-server and the shipping iPhone app actually use, plus accepted aliases. */
+export const METHOD_ALIASES: Record<string, string> = {
+  "thread/goal/read": "thread/goal/get",
+  "opencode/models": "remodex/opencode/models",
+  "desktop/preferences/write": "desktop/preferences/update",
+};
+
 export const DESKTOP_LOCAL_METHODS = [
   "desktop/preferences/read",
   "desktop/preferences/write",
+  "desktop/preferences/update",
   "desktop/wakeDisplay",
+  "desktop/continueOnDesktop",
+  "desktop/bridge/updateAndRestart",
   "desktop/handoff/status",
 ] as const;
 
@@ -116,17 +127,28 @@ export function createThreadOperations(options: ThreadOperationsOptions): Thread
         return haystack.includes(needle);
       });
     },
+    /**
+     * The app-server takes `{threadId, objective?, status?, tokenBudget?}` for set and answers
+     * `{goal}`; `thread/goal/get` reads it. `value` carries those fields as the phone sends them.
+     */
     async goal(threadId: string, action: "read" | "set" | "clear", value?: JsonValue): Promise<JsonValue> {
       if (action === "read") {
-        const result = await options.request("thread/goal/read", { threadId });
-        return { threadId, goal: result ?? null };
+        const result = await options.request("thread/goal/get", { threadId });
+        const record = isJsonObject(result) ? result : {};
+        return { threadId, goal: record.goal ?? null };
       }
       if (action === "clear") {
         await options.request("thread/goal/clear", { threadId });
         return { threadId, goal: null };
       }
-      const result = await options.request("thread/goal/set", { threadId, goal: value ?? null });
-      return { threadId, goal: result ?? value ?? null };
+      const patch = isJsonObject(value) ? value : {};
+      const params: JsonObject = { threadId };
+      if (typeof patch.objective === "string") params.objective = patch.objective;
+      if (typeof patch.status === "string") params.status = patch.status;
+      if (patch.tokenBudget !== undefined) params.tokenBudget = patch.tokenBudget;
+      const result = await options.request("thread/goal/set", params);
+      const record = isJsonObject(result) ? result : {};
+      return { threadId, goal: record.goal ?? null };
     },
   };
 }
@@ -174,13 +196,15 @@ export interface BridgeSubsystemHandlerOptions {
   accountAction?: (method: string, params: JsonObject) => Promise<JsonValue>;
   preferences?: { read(): Promise<JsonObject>; write(value: JsonObject): Promise<void> };
   wakeDisplay?: () => Promise<void>;
+  continueOnDesktop?: (threadId: string) => Promise<JsonValue>;
   activity?: (params: JsonObject) => JsonValue;
 }
 
 /** One handler for the thread/account/activity/desktop families above. */
 export function createThreadHandler(options: BridgeSubsystemHandlerOptions): BridgeHandler {
   return (request: BridgeRpcRequest, context: BridgeHandlerContext): boolean => {
-    const method = asTrimmedString(request.method);
+    const rawMethod = asTrimmedString(request.method);
+    const method = METHOD_ALIASES[rawMethod] ?? rawMethod;
     const params = isJsonObject(request.params as JsonValue) ? (request.params as JsonObject) : {};
     const known =
       (THREAD_LOCAL_METHODS as readonly string[]).includes(method) ||
@@ -218,7 +242,11 @@ export function createThreadHandler(options: BridgeSubsystemHandlerOptions): Bri
         }
         default: {
           const action = method.endsWith("/clear") ? "clear" : method.endsWith("/set") ? "set" : "read";
-          return threads.goal(requireThreadId(params), action, params.goal);
+          // The phone sends `{objective, status, tokenBudget}` at the top level, not under `goal`.
+          const value: JsonObject = isJsonObject(params.goal as JsonValue)
+            ? (params.goal as JsonObject)
+            : { objective: params.objective, status: params.status, tokenBudget: params.tokenBudget } as JsonObject;
+          return threads.goal(requireThreadId(params), action, value);
         }
         }
       }
@@ -252,6 +280,16 @@ export function createThreadHandler(options: BridgeSubsystemHandlerOptions): Bri
         await options.preferences.write(next);
         return next;
       }
+      case "desktop/continueOnDesktop": {
+        if (!options.continueOnDesktop) {
+          throw Object.assign(new Error("Continuing on the desktop needs the Mac runtime."), {
+            errorCode: "desktop_unavailable",
+          });
+        }
+        return options.continueOnDesktop(requireThreadId(params));
+      }
+      case "desktop/bridge/updateAndRestart":
+        return { restarted: false, reason: "Update the bridge with your package manager, then relaunch it." };
       case "desktop/wakeDisplay":
         if (!options.wakeDisplay) {
           throw Object.assign(new Error("Waking the display needs the Mac runtime."), {
