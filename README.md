@@ -228,9 +228,10 @@ registration, `remodex/opencode/models`, `desktop/preferences/update`, `desktop/
 
 `nsh.json` grants what those paths need:
 
-- `process.execute`: `codex`, `git`, `gh`, `zsh`, `sh`, `opencode`, `caffeinate`, `open`, `launchctl`, `echo`
-- `fs.read`: `${homeDir}`, `${dataDir}`; `fs.write`: `${dataDir}`
-- `network.hosts`: `relay.remodex.dev`, `*.remodex.dev`, `chatgpt.com`, `localhost`, `127.0.0.1`
+- `process.execute`: `codex`, `git`, `gh`, `zsh`, `sh`, `opencode`, `caffeinate`, `open`, `launchctl`, `which`, `echo`
+- `fs.read` and `fs.write`: `${homeDir}`, `${dataDir}` (the LaunchAgent plist and project edits both live under `$HOME`)
+- `network.hosts`: `relay.remodex.dev`, `*.remodex.dev`, `chatgpt.com`, `localhost`, `127.0.0.1`; `network.sockets`: `127.0.0.1:9001`
+- `picker`, `clipboard`, `openUrl`: enabled for attachment picking and link opening
 
 The relay socket and HTTPS resolve use the Rust `Socket`/`Http` classes
 (`src/relay/native-connector.ts`), so they also work on hosts whose `websocket`/`fetch` bindings are
