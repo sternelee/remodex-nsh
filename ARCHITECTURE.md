@@ -159,11 +159,12 @@ code means "someone else owns this session". Send calls made while offline queue
 | account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
 | runtime settings | `thread/settings/update` (forwarded, then committed to the store and mirrored as `remodex/runtimeSettings/updated`) |
 | git | `status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `branchesWithStatus`, `checkout`, `createBranch`, `remoteUrl`, `log`, `stash`, `stashPop`, `resetToRemote`, `generateCommitMessage`, `generatePullRequestDraft`, `createPullRequest`, `runStackedAction` (+ `git/stackedAction/progress` notifications) |
+| worktrees | `createWorktree`, `createManagedWorktree`, `listManagedWorktrees`, `removeWorktree`, `removeWorktreeSafely` (managed root `${homeDir}/.remodex/worktrees`, branch deletion never drops unmerged commits) |
 | workspace | `workspace/readFile`, `workspace/readImage` |
 | project | `project/quickLocations`, `projectlessRoots`, `listDirectory`, `searchDirectories`, `validatePath`, `createDirectory` |
 | context | `thread/contextWindow/read` (token usage from `~/.codex/sessions/**/*.jsonl`) |
 
-Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through, worktree and managed-handoff methods) is forwarded to `codex app-server` with the phone's request id preserved.
+Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through, and `git/transferManagedHandoff`) is forwarded to `codex app-server` with the phone's request id preserved. `git/transferManagedHandoff` stays forwarded because it needs the desktop handoff IPC that nsh does not expose.
 
 ## Codex draft helper
 

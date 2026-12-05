@@ -25,7 +25,7 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Codex app-server transport (launch plans, JSONL framing, fallbacks) | `src/codex/transport.ts` | ✅ 10 tests |
 | JSON-RPC peer (ids, timeouts, pending map, server requests) | `src/codex/rpc.ts`, `app-server.ts` | ✅ |
 | Phone routing: initialize compatibility gate, account status, runtime settings, forward everything else | `src/bridge/router.ts`, `account.ts`, `compat.ts`, `runtime-settings.ts` | ✅ 21 tests |
-| Local git surface: status/diff/commit/push/pull/branches/log/stash/reset, drafts via `codex exec`, PRs via `gh`, stacked actions | `src/bridge/git.ts`, `codex-exec.ts`, `local-handlers.ts` | ✅ 24 tests |
+| Local git surface: status/diff/commit/push/pull/branches/log/stash/reset, managed worktrees, drafts via `codex exec`, PRs via `gh`, stacked actions | `src/bridge/git.ts`, `codex-exec.ts`, `local-handlers.ts` | ✅ 33 tests |
 | Workspace reads (`workspace/readFile`, `readImage`) | `src/bridge/workspace.ts` | ✅ 6 tests |
 | Project folder picker (`project/*`) and context-window usage from rollout JSONL | `src/bridge/project.ts`, `rollout.ts` | ✅ 14 tests |
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `desktop.ts` | ✅ 3 end-to-end tests |
@@ -53,7 +53,8 @@ the original binary:
    `pet-handler.js`, `voice-handler.js`, `push-notification-tracker.js`, `opencode-runtime.js`).
    These depend on private macOS IPC ports, the Anthropic/OpenAI voice endpoints, APNs keys, and a
    second agent runtime. Requests for them are still forwarded to Codex, so the phone degrades to
-   "method unsupported" instead of breaking the session.
+   "method unsupported" instead of breaking the session. The exception is `git/transferManagedHandoff`,
+   which is forwarded only because it needs the desktop IPC handoff.
 
 ## Capabilities (why the window may show a preview)
 
@@ -109,7 +110,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 183 tests, headless, no capabilities needed
+nsh test                # 192 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 nsh check               # TypeScript 7 type check
 nsh build               # compile to .nsh/out

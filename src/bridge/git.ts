@@ -1,4 +1,5 @@
 import type { JsonObject } from "../core/json";
+import { basenamePath, isPathInside, joinPath, normalizePath, resolvePath } from "../core/paths";
 
 // Local git actions requested by the phone.
 // Mirrors phodex-bridge/src/git-handler.js: the bridge runs git in the bound
@@ -194,6 +195,35 @@ export type StructuredCodexRunner = (request: {
 /** Runs the GitHub CLI (`gh`) and returns stdout. */
 export type GitHubCliRunner = (args: string[], cwd: string) => Promise<string>;
 
+export interface GitWorktreeParams {
+  name?: unknown;
+  branchName?: unknown;
+  path?: unknown;
+  worktreePath?: unknown;
+  branch?: unknown;
+  baseRef?: unknown;
+}
+
+export interface GitCreateWorktreeResult {
+  branch: string;
+  worktreePath: string;
+  alreadyExisted: boolean;
+}
+
+export interface GitCreateManagedWorktreeResult {
+  worktreePath: string;
+  alreadyExisted: boolean;
+  baseBranch: string;
+  headMode: "detached";
+  transferredChanges: number;
+}
+
+export interface GitManagedWorktree {
+  path: string;
+  branch: string;
+  isClean: boolean;
+}
+
 export interface GitOperationsOptions {
   runGit: GitRunner;
   /** Async on hosts without synchronous stat (the nsh sandbox). */
@@ -203,6 +233,8 @@ export interface GitOperationsOptions {
   /** Optional: powers `git/createPullRequest`. */
   runGitHubCli?: GitHubCliRunner;
   readFile?: (path: string) => Promise<string>;
+  /** Managed worktrees live under `${homeDir}/.remodex/worktrees`. */
+  homeDir?: string;
   now?: () => number;
 }
 
@@ -225,6 +257,11 @@ export interface GitOperations {
   }>;
   checkout(cwd: string, params?: { branch?: unknown } | null): Promise<{ status: GitStatus }>;
   createBranch(cwd: string, params?: { name?: unknown } | null): Promise<{ status: GitStatus }>;
+  createWorktree(cwd: string, params?: GitWorktreeParams | null): Promise<GitCreateWorktreeResult>;
+  createManagedWorktree(cwd: string, params?: GitWorktreeParams | null): Promise<GitCreateManagedWorktreeResult>;
+  removeWorktree(cwd: string, params?: GitWorktreeParams | null): Promise<{ success: boolean; removedBranch: boolean; worktreePath: string }>;
+  removeWorktreeSafely(cwd: string, params?: GitWorktreeParams | null): Promise<{ success: boolean; removedBranch: boolean; worktreePath: string }>;
+  listManagedWorktrees(cwd: string): Promise<{ worktrees: GitManagedWorktree[] }>;
   remoteUrl(cwd: string): Promise<{ url: string; ownerRepo: string | null }>;
   log(cwd: string): Promise<{ commits: GitLogCommit[] }>;
   stash(cwd: string): Promise<{ success: boolean; message: string }>;
@@ -667,6 +704,196 @@ export function createGitOperations(options: GitOperationsOptions): GitOperation
     return map;
   }
 
+  /** Registered worktrees: `git worktree list --porcelain`, including detached ones. */
+  async function registeredWorktrees(cwd: string): Promise<Array<{ path: string; branch: string }>> {
+    const output = await git(cwd, ["worktree", "list", "--porcelain"]).catch(() => "");
+    const entries: Array<{ path: string; branch: string }> = [];
+    let currentPath: string | null = null;
+    let currentBranch = "";
+    const flush = (): void => {
+      if (currentPath) entries.push({ path: currentPath, branch: currentBranch });
+      currentPath = null;
+      currentBranch = "";
+    };
+    for (const line of output.split("\n")) {
+      if (line.startsWith("worktree ")) {
+        flush();
+        currentPath = line.slice("worktree ".length).trim();
+        continue;
+      }
+      if (line.startsWith("branch refs/heads/")) {
+        currentBranch = line.slice("branch refs/heads/".length).trim();
+      }
+    }
+    flush();
+    return entries;
+  }
+
+  function managedWorktreesRoot(): string {
+    const home = options.homeDir ?? "";
+    return joinPath(home, ".remodex", "worktrees");
+  }
+
+  function isManagedWorktreePath(candidate: string): boolean {
+    const root = managedWorktreesRoot();
+    return Boolean(root) && isPathInside(root, candidate) && normalizePath(root) !== normalizePath(candidate);
+  }
+
+  function isValidBranchName(name: string): boolean {
+    return /^[\w./-]+$/.test(name) && !name.startsWith("-") && !name.endsWith("/") && !name.includes("..");
+  }
+
+  function invalidBranchMessage(name: string): string {
+    return `'${name}' is not a valid branch name.`;
+  }
+
+  function messageOf(error: unknown): string {
+    return error instanceof Error ? error.message : String(error ?? "");
+  }
+
+  function normalizeBranchName(value: unknown): string {
+    return typeof value === "string" ? value.trim() : "";
+  }
+
+  function managedWorktreePath(repoRoot: string, stamp: string): string {
+    const project = basenamePath(repoRoot) || "project";
+    return joinPath(managedWorktreesRoot(), project, stamp);
+  }
+
+  async function createWorktree(cwd: string, params?: GitWorktreeParams | null): Promise<GitCreateWorktreeResult> {
+    const branch = normalizeBranchName(params?.name ?? params?.branchName);
+    if (!branch) throw gitError("missing_branch_name", "Branch name is required.");
+    if (!isValidBranchName(branch)) throw gitError("invalid_branch_name", invalidBranchMessage(branch));
+    const registered = await registeredWorktrees(cwd);
+    const existing = registered.find((entry) => entry.branch === branch);
+    if (existing) {
+      if (normalizePath(existing.path) === normalizePath(cwd)) {
+        throw gitError("branch_already_open_here", `Branch '${branch}' is already open in this project.`);
+      }
+      return { branch, worktreePath: existing.path, alreadyExisted: true };
+    }
+    if (await localBranchExists(cwd, branch)) {
+      throw gitError(
+        "branch_exists",
+        `Branch '${branch}' already exists locally. Choose another name or open that branch instead.`,
+      );
+    }
+    const target = typeof params?.path === "string" && params.path.trim()
+      ? resolvePath(cwd, params.path.trim())
+      : managedWorktreePath(await repoRootOf(cwd), branch.replace(/[^\w.-]+/g, "-"));
+    const baseRef = normalizeBranchName(params?.baseRef) || (await currentHeadRef(cwd));
+    try {
+      await git(cwd, ["worktree", "add", "-b", branch, target, baseRef]);
+    } catch (error) {
+      throw gitError("create_worktree_failed", messageOf(error) || "Failed to create worktree.");
+    }
+    return { branch, worktreePath: target, alreadyExisted: false };
+  }
+
+  async function createManagedWorktree(
+    cwd: string,
+    params?: GitWorktreeParams | null,
+  ): Promise<GitCreateManagedWorktreeResult> {
+    const root = await repoRootOf(cwd);
+    const baseBranch = normalizeBranchName(params?.baseRef) || (await currentBranchName(cwd));
+    const stamp = new Date(now()).toISOString().replace(/[-:.TZ]/g, "").slice(0, 14);
+    let target = managedWorktreePath(root, stamp);
+    let suffix = 1;
+    while (await options.isDirectory?.(target)) {
+      suffix += 1;
+      target = managedWorktreePath(root, `${stamp}-${suffix}`);
+    }
+    const baseRef = normalizeBranchName(params?.baseRef) || (await currentHeadRef(cwd));
+    try {
+      await git(cwd, ["worktree", "add", "--detach", target, baseRef]);
+    } catch (error) {
+      throw gitError("create_worktree_failed", messageOf(error) || "Failed to create managed worktree.");
+    }
+    return { worktreePath: target, alreadyExisted: false, baseBranch, headMode: "detached", transferredChanges: 0 };
+  }
+
+  async function listManagedWorktrees(cwd: string): Promise<{ worktrees: GitManagedWorktree[] }> {
+    const root = await repoRootOf(cwd).catch(() => "");
+    const entries = await registeredWorktrees(root || cwd);
+    const worktrees: GitManagedWorktree[] = [];
+    for (const entry of entries) {
+      if (!isManagedWorktreePath(entry.path)) continue;
+      worktrees.push({ path: entry.path, branch: entry.branch, isClean: await isWorktreeClean(entry.path) });
+    }
+    return { worktrees };
+  }
+
+  async function isWorktreeClean(path: string): Promise<boolean> {
+    try {
+      const output = await git(path, ["status", "--porcelain"]);
+      return output.trim().length === 0;
+    } catch {
+      return false;
+    }
+  }
+
+  async function removeWorktree(
+    cwd: string,
+    params?: GitWorktreeParams | null,
+    requireClean = false,
+  ): Promise<{ success: boolean; removedBranch: boolean; worktreePath: string }> {
+    const target = normalizeBranchName(params?.path ?? params?.worktreePath);
+    if (!target) throw gitError("missing_worktree_path", "A worktree path is required.");
+    const localRoot = await repoRootOf(cwd);
+    if (normalizePath(localRoot) === normalizePath(target)) {
+      throw gitError("cannot_remove_local_checkout", "Cannot remove the main local checkout.");
+    }
+    if (!isManagedWorktreePath(target)) {
+      throw gitError("unmanaged_worktree", "Only managed worktrees can be removed automatically.");
+    }
+    const registration = (await registeredWorktrees(localRoot)).find(
+      (entry) => normalizePath(entry.path) === normalizePath(target),
+    );
+    if (!registration) {
+      throw gitError("worktree_not_registered", "This worktree is no longer registered with Git.");
+    }
+    const branch = normalizeBranchName(params?.branch);
+    if (branch && registration.branch !== branch) {
+      throw gitError("worktree_branch_mismatch", "The selected branch does not belong to this worktree.");
+    }
+    if (requireClean && !(await isWorktreeClean(target))) {
+      throw gitError("worktree_dirty", "This worktree has uncommitted changes. Commit or stash them first.");
+    }
+    try {
+      await git(localRoot, ["worktree", "remove", ...(requireClean ? [] : ["--force"]), target]);
+    } catch (error) {
+      throw gitError("remove_worktree_failed", messageOf(error) || "Failed to remove worktree.");
+    }
+    let removedBranch = false;
+    if (branch && (await localBranchExists(localRoot, branch))) {
+      try {
+        await git(localRoot, ["branch", "-d", branch]);
+        removedBranch = true;
+      } catch {
+        // Never discard commits unique to the worktree branch.
+      }
+    }
+    return { success: true, removedBranch, worktreePath: target };
+  }
+
+  async function repoRootOf(cwd: string): Promise<string> {
+    return (await git(cwd, ["rev-parse", "--show-toplevel"])).trim();
+  }
+
+  async function currentHeadRef(cwd: string): Promise<string> {
+    const head = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "");
+    return head.trim() || "HEAD";
+  }
+
+  async function localBranchExists(cwd: string, branch: string): Promise<boolean> {
+    try {
+      await git(cwd, ["rev-parse", "--verify", `refs/heads/${branch}`]);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async function branchesWithStatus(cwd: string): Promise<GitBranchesWithStatus> {
     const listed = await branches(cwd);
     const worktrees = await worktreePathByBranch(cwd);
@@ -937,6 +1164,11 @@ export function createGitOperations(options: GitOperationsOptions): GitOperation
     branches,
     checkout,
     createBranch,
+    createWorktree,
+    createManagedWorktree,
+    removeWorktree: (cwd, params) => removeWorktree(cwd, params, false),
+    removeWorktreeSafely: (cwd, params) => removeWorktree(cwd, params, true),
+    listManagedWorktrees,
     remoteUrl,
     log,
     stash,
@@ -1020,6 +1252,11 @@ export const GIT_LOCAL_METHODS = [
   "git/generatePullRequestDraft",
   "git/createPullRequest",
   "git/runStackedAction",
+  "git/createWorktree",
+  "git/createManagedWorktree",
+  "git/removeWorktree",
+  "git/removeWorktreeSafely",
+  "git/listManagedWorktrees",
 ] as const;
 
 /** Model/gh-backed git methods the bridge answers itself through `codex exec`. */
@@ -1055,11 +1292,6 @@ const PULL_REQUEST_DRAFT_SCHEMA = {
 
 /** Methods this bridge deliberately leaves to the desktop runtime. */
 export const GIT_FORWARDED_METHODS = [
-  "git/createWorktree",
-  "git/createManagedWorktree",
-  "git/removeWorktree",
-  "git/removeWorktreeSafely",
-  "git/listManagedWorktrees",
   "git/transferManagedHandoff",
 ] as const;
 

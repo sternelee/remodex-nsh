@@ -102,6 +102,16 @@ export function createGitHandler(git: GitOperations): BridgeHandler {
           return await git.generatePullRequestDraft(cwd, params);
         case "git/createPullRequest":
           return await git.createPullRequest(cwd, params);
+        case "git/createWorktree":
+          return await git.createWorktree(cwd, params);
+        case "git/createManagedWorktree":
+          return await git.createManagedWorktree(cwd, params);
+        case "git/removeWorktree":
+          return await git.removeWorktree(cwd, params);
+        case "git/removeWorktreeSafely":
+          return await git.removeWorktreeSafely(cwd, params);
+        case "git/listManagedWorktrees":
+          return await git.listManagedWorktrees(cwd);
         case "git/runStackedAction":
           return await git.runStackedAction(cwd, params, {
             sendNotification: (method, notificationParams) => {

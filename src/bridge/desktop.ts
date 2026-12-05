@@ -411,6 +411,7 @@ export async function startDesktopBridge(options: {
     "/Applications/Codex.app/Contents/Resources/codex",
   ];
   const git = createGitOperations({
+    homeDir,
     runGit: gitRunner,
     isDirectory: (path: string) => exists(path),
     runStructuredCodex: createStructuredCodexRunner({
