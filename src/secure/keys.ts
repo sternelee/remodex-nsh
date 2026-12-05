@@ -6,6 +6,7 @@
 // and ephemeral keys never leave the process.
 
 import { fromBase64, fromUtf8, randomBytes, toBase64, utf8 } from "../core/encoding";
+import { getSecureBackend } from "./backend";
 
 export type KeyKind = "identity" | "ephemeral";
 
@@ -163,13 +164,8 @@ export async function hkdfSha256(
   info: string,
   length = 32,
 ): Promise<Uint8Array> {
-  const base = await crypto.subtle.importKey("raw", sharedSecret, "HKDF", false, ["deriveBits"]);
-  const bits = await crypto.subtle.deriveBits(
-    { name: "HKDF", hash: "SHA-256", salt, info: utf8(info) },
-    base,
-    length * 8,
-  );
-  return new Uint8Array(bits);
+  // Delegated so the Rust backend can own session-key derivation.
+  return getSecureBackend().hkdf(sharedSecret, salt, info, length);
 }
 
 export function toBase64Url(bytes: Uint8Array): string {

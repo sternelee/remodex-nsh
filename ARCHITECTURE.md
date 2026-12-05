@@ -145,3 +145,26 @@ Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `ge
 with the prompt on stdin (`src/bridge/codex-exec.ts`, 120 s timeout, patch clipped to 80 KiB,
 fallback to the Codex.app bundle when the `codex` binary is missing). `git/createPullRequest`
 shells out to `gh` (120 s timeout, `pr list` then `pr create`).
+
+## Rust core (`ext/remodex-native`)
+
+The nsh package is a mixed app: TSX for the UI and the protocol state machines, a Rust nshm
+crate for everything that touches bytes on the wire.
+
+| Rust item | Kind | Used by |
+| --- | --- | --- |
+| `Codec.base64Encode/Decode`, `hexEncode/Decode`, `utf8/text` | module fn | `src/secure/rust-backend.ts` |
+| `Codec.lengthPrefixed`, `transcript`, `sha256`, `aesNonce`, `hkdfInfo` | module fn | transcript framing, nonce, salts |
+| `Gateway.x25519Generate/Secret`, `ed25519Sign/Verify`, `hkdfHex` | module fn | session-key derivation |
+| `AeadKey.seal/open` | class | AES-256-GCM for every envelope |
+| `SecureSession` | class | both direction keys from one X25519 secret |
+
+`src/secure/backend.ts` defines `SecureBackend`; `webCryptoBackend` is the reference and
+`rustBackend` the shipped provider. `src/bridge/desktop.ts` calls `setSecureBackend(rustBackend)`
+before the relay client starts, so production traffic is Rust-sealed. Parity is enforced by
+`tests/secure-backend.test.ts` (identical SHA-256, nonce bytes, transcript bytes, HKDF keys,
+ciphertext and tag; cross-decryption in both directions) and by `cargo test` in the crate.
+
+Ed25519 identity keys and the X25519 agreement stay on WebCrypto because nsh hands keys out
+through that API; the Rust crate re-implements those primitives too and the parity tests cover
+them, so moving them over does not change the wire format.

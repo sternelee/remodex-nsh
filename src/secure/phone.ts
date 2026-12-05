@@ -5,7 +5,8 @@
 // its Ed25519 identity, derives AES-256-GCM keys with X25519 + HKDF-SHA256 and
 // then moves every app message through an encrypted envelope.
 
-import { buildAesNonce, fromBase64, fromUtf8, randomBytes, toBase64 } from "../core/encoding";
+import { fromBase64, fromUtf8, randomBytes, toBase64 } from "../core/encoding";
+import { getSecureBackend } from "./backend";
 import {
   buildClientAuthTranscript,
   buildTranscriptBytes,
@@ -281,12 +282,7 @@ async function aesGcmEncrypt(
   nonce: Uint8Array,
   plaintext: Uint8Array,
 ): Promise<{ ciphertext: Uint8Array; tag: Uint8Array }> {
-  const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, tagLength: 128 }, key, plaintext));
-  return {
-    ciphertext: sealed.subarray(0, sealed.length - 16),
-    tag: sealed.subarray(sealed.length - 16),
-  };
+  return getSecureBackend().seal(keyBytes, nonce, plaintext);
 }
 
 async function aesGcmDecrypt(
@@ -295,15 +291,7 @@ async function aesGcmDecrypt(
   ciphertext: Uint8Array,
   tag: Uint8Array,
 ): Promise<Uint8Array | null> {
-  try {
-    const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
-    const sealed = new Uint8Array(ciphertext.length + tag.length);
-    sealed.set(ciphertext, 0);
-    sealed.set(tag, ciphertext.length);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce, tagLength: 128 }, key, sealed));
-  } catch {
-    return null;
-  }
+  return getSecureBackend().open(keyBytes, nonce, ciphertext, tag);
 }
 
 export function createPhoneChannel(completed: CompletedPhoneHandshake): SecureChannel {
@@ -326,7 +314,7 @@ export function createPhoneChannel(completed: CompletedPhoneHandshake): SecureCh
     async encryptText(text: string) {
       const counter = nextOutboundCounter;
       nextOutboundCounter += 1;
-      const nonce = buildAesNonce(2, counter);
+      const nonce = getSecureBackend().aesNonce("iphone", counter);
       const { ciphertext, tag } = await aesGcmEncrypt(
         completed.keys.phoneToMacKey,
         nonce,
@@ -362,7 +350,7 @@ export function createPhoneChannel(completed: CompletedPhoneHandshake): SecureCh
       if (!Number.isInteger(counter) || counter < 0) return null;
       const plaintext = await aesGcmDecrypt(
         completed.keys.macToPhoneKey,
-        buildAesNonce(1, counter),
+        getSecureBackend().aesNonce("mac", counter),
         fromBase64(envelope.ciphertext),
         fromBase64(envelope.tag),
       );

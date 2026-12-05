@@ -19,6 +19,8 @@ import type { RelayConnector, RelaySocketLike } from "../relay/client";
 import type { HttpPost } from "../relay/trusted-session";
 import { createGitOperations } from "./git";
 import { createGitHubCliRunner, createStructuredCodexRunner, type ExecProcess } from "./codex-exec";
+import { setSecureBackend } from "../secure/backend";
+import { rustBackend } from "../secure/rust-backend";
 import type { GitRunner } from "./git";
 import { createWorkspaceOperations } from "./workspace";
 import type { WorkspaceFileSystem, WorkspaceFileStat } from "./workspace";
@@ -391,6 +393,9 @@ export async function startDesktopBridge(options: {
   onStatus?: Parameters<typeof createBridgeSession>[0]["onStatus"];
   onSecureError?: Parameters<typeof createBridgeSession>[0]["onSecureError"];
 } = {}): Promise<DesktopBridge> {
+  // The shipped bridge encrypts every frame through the Rust core
+  // (`ext/remodex-native`); WebCrypto stays the reference implementation.
+  setSecureBackend(rustBackend);
   const homeDir = homedir();
   const dataDir = desktopDataDir();
   const settings = options.settings ?? (await loadSettings(dataDir, homeDir));

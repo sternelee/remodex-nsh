@@ -16,6 +16,7 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 
 | Area | Files | Status |
 | --- | --- | --- |
+| **Rust core**: base64/hex, length-prefixed transcript, GCM nonce, SHA-256, HKDF-SHA256, AES-256-GCM, X25519, Ed25519 | `ext/remodex-native/src/lib.rs` | ✅ 8 `cargo test` + 7 parity tests |
 | Binary framing (utf8/base64/hex, u32/u64 BE, length-prefixed) | `src/core/encoding.ts` | ✅ 5 tests |
 | Timestamps, clock formatting, JSON helpers, path helpers | `src/core/time.ts`, `src/core/json.ts`, `src/core/paths.ts` | ✅ 15 tests |
 | E2EE handshake (X25519 + HKDF-SHA256 + Ed25519 + AES-256-GCM) | `src/secure/protocol.ts`, `keys.ts`, `phone.ts`, `mac.ts` | ✅ 11 tests, verified against the real Node transport |
@@ -65,6 +66,23 @@ the original binary:
 }
 ```
 
+### Where the code lives
+
+| Layer | Language | Module |
+| --- | --- | --- |
+| Wire bytes, E2EE primitives | **Rust** (`ext/remodex-native`) | `Codec`, `Gateway`, `AeadKey`, `SecureSession` |
+| Transports, protocol state machines, git/workspace, UI | nsh TSX | `src/**`, `App.tsx` |
+
+The Rust crate is a first-class nsh module (`nsh.json` → `"dependencies"`), so its
+declarations are generated into `.nsh/types/remodex-native.d.ts` and `App.tsx` imports it
+directly. The desktop bridge installs the Rust backend (`setSecureBackend(rustBackend)`) at
+startup, which means every application frame the bridge sends or receives is sealed with
+Rust AES-256-GCM over Rust-derived HKDF keys. WebCrypto stays as the reference implementation
+(headless tests and the Node interop harness), and `tests/secure-backend.test.ts` requires the
+two backends to be byte-identical. Long-lived Ed25519 identity keys and X25519 agreement use
+the host's WebCrypto because nsh exposes keys through that API; everything after the key
+exchange is Rust.
+
 `process`, `websocket` and `fetch` are **desktop-only** capabilities. Under `nsh test` (headless)
 they are unavailable, so every host-dependent piece is injected (`RelayConnector`, `CodexSpawn`,
 `HttpPost`, `GitRunner`, `WorkspaceFileSystem`, `ProjectFileSystem`, `RolloutFileSystem`,
@@ -88,7 +106,8 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 156 tests, headless, no capabilities needed
+nsh test                # 171 tests, headless, no capabilities needed
+(cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 nsh check               # TypeScript 7 type check
 nsh build               # compile to .nsh/out
 nsh package             # bundle the app

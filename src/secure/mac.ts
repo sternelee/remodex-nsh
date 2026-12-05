@@ -7,7 +7,8 @@
 // back, so it can be driven by the relay WebSocket adapter, by a test harness or
 // by a local loopback.
 
-import { buildAesNonce, fromBase64, fromUtf8, randomBytes, toBase64, toHex } from "../core/encoding";
+import { fromBase64, fromUtf8, randomBytes, toBase64, toHex } from "../core/encoding";
+import { getSecureBackend } from "./backend";
 import {
   buildClientAuthTranscript,
   buildTranscriptBytes,
@@ -120,12 +121,7 @@ async function aesGcmSeal(
   nonce: Uint8Array,
   plaintext: Uint8Array,
 ): Promise<{ ciphertext: Uint8Array; tag: Uint8Array }> {
-  const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["encrypt"]);
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce, tagLength: 128 }, key, plaintext));
-  return {
-    ciphertext: sealed.subarray(0, sealed.length - 16),
-    tag: sealed.subarray(sealed.length - 16),
-  };
+  return getSecureBackend().seal(keyBytes, nonce, plaintext);
 }
 
 async function aesGcmOpen(
@@ -134,15 +130,7 @@ async function aesGcmOpen(
   ciphertext: Uint8Array,
   tag: Uint8Array,
 ): Promise<Uint8Array | null> {
-  try {
-    const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
-    const sealed = new Uint8Array(ciphertext.length + tag.length);
-    sealed.set(ciphertext, 0);
-    sealed.set(tag, ciphertext.length);
-    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce, tagLength: 128 }, key, sealed));
-  } catch {
-    return null;
-  }
+  return getSecureBackend().open(keyBytes, nonce, ciphertext, tag);
 }
 
 export class MacSecureTransport {
@@ -499,7 +487,7 @@ export class MacSecureTransport {
 
     const plaintext = await aesGcmOpen(
       session.phoneToMacKey,
-      buildAesNonce(2, counter),
+      getSecureBackend().aesNonce("iphone", counter),
       fromBase64(envelope.ciphertext ?? ""),
       fromBase64(envelope.tag ?? ""),
     );
@@ -538,7 +526,7 @@ export class MacSecureTransport {
     session.nextOutboundCounter += 1;
     const { ciphertext, tag } = await aesGcmSeal(
       session.macToPhoneKey,
-      buildAesNonce(1, counter),
+      getSecureBackend().aesNonce("mac", counter),
       new TextEncoder().encode(JSON.stringify({ payloadText })),
     );
     return JSON.stringify({
@@ -560,7 +548,7 @@ export class MacSecureTransport {
     session.nextOutboundCounter += 1;
     const { ciphertext, tag } = await aesGcmSeal(
       session.macToPhoneKey,
-      buildAesNonce(1, counter),
+      getSecureBackend().aesNonce("mac", counter),
       new TextEncoder().encode(JSON.stringify({
         bridgeOutboundSeq: frame.bridgeOutboundSeq,
         payloadText: frame.payloadText,
