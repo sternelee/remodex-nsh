@@ -1241,6 +1241,17 @@ function App() {
           <StatusPill label={snapshot.state === "encrypted" ? "Encrypted" : "Waiting"} tone={tone.tone} />
         </View>
 
+        {card("First run", "Two steps, then this phone drives Codex on your Mac.", (
+          <View class="gap-1">
+            <Text class="text-xs text-foreground">1. In Remodex on the Mac, open Bridge and copy the pairing payload.</Text>
+            <Text class="text-xs text-foreground">2. Paste it below (or rely on an already trusted Mac) and pair.</Text>
+            <Text class="text-[11px] text-muted-foreground">
+              {phoneSnapshot().displayName
+                ? `This phone already trusts ${phoneSnapshot().displayName}.`
+                : "Nothing is trusted yet — the first pairing installs the Mac identity."}
+            </Text>
+          </View>
+        ))}
         {card("Pair with a Mac", "Paste the pairing payload shown in Remodex on the Mac.", (
           <View class="gap-2">
             <Editor
