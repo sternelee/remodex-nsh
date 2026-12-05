@@ -197,8 +197,13 @@ function App() {
   const phoneModel = signal("");
   const phoneEffort = signal("");
   const phonePrompt = signal("");
+  const phoneImage = signal("");
+  const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
+  const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
   const phoneAccountRows = signal<DetailRow[]>([]);
   const phoneNotice = signal<string | null>(null);
+  const phoneAnswer = signal("");
+  const agentStatus = signal<string | null>(null);
 
   function refreshSnapshot(): void {
     const active = controller();
@@ -356,6 +361,39 @@ function App() {
     }
   }
 
+  async function refreshAgent(): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    try {
+      const status = await active.launchAgent();
+      agentStatus.set(`${status.installed ? "Installed" : "Not installed"} · ${status.detail}`);
+    } catch (error) {
+      agentStatus.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function installAgent(): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    try {
+      const status = await active.installLaunchAgent();
+      agentStatus.set(`${status.installed ? "Installed" : "Not installed"} · ${status.detail}`);
+    } catch (error) {
+      agentStatus.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function removeAgent(): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    try {
+      const status = await active.removeLaunchAgent();
+      agentStatus.set(`${status.installed ? "Installed" : "Not installed"} · ${status.detail}`);
+    } catch (error) {
+      agentStatus.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   async function restartBridge(): Promise<void> {
     const active = controller();
     if (!active) return;
@@ -461,9 +499,13 @@ function App() {
     busy.set(true);
     try {
       const turnId = await active.sendPrompt(selected.id, text);
-      if (turnId) lastTurnId.set(turnId);
+      if (turnId) {
+        lastTurnId.set(turnId);
+        phoneNotice.set("Sent to Codex.");
+      } else {
+        phoneNotice.set("Queued until the running turn finishes.");
+      }
       phonePrompt.set("");
-      phoneNotice.set("Sent to Codex.");
       await openPhoneThread({ id: selected.id, title: selected.title } as ThreadSummary);
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
@@ -517,6 +559,70 @@ function App() {
     }
   }
 
+  function refreshPhoneFeed(): void {
+    const active = phone();
+    if (!active) return;
+    phoneFeed.set(active.notificationFeed().slice(0, 6));
+    phonePending.set(active.pendingRequests());
+  }
+
+  async function sendPhonePromptWithImage(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    const dataUrl = phoneImage().trim();
+    if (!dataUrl) {
+      phoneNotice.set("Paste an image data URL (data:image/png;base64,…) first.");
+      return;
+    }
+    const match = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
+    if (!match) {
+      phoneNotice.set("Image attachments must be pasted as data URLs.");
+      return;
+    }
+    busy.set(true);
+    try {
+      await active.sendPromptWithImages(selected.id, phonePrompt().trim(), [
+        { mimeType: match[1] ?? "image/png", dataBase64: match[2] ?? "" },
+      ]);
+      phoneImage.set("");
+      phonePrompt.set("");
+      phoneNotice.set("Sent with an image attachment.");
+      await openPhoneThread({ id: selected.id, title: selected.title } as ThreadSummary);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function answerPendingRequest(requestId: string, questionId?: string): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    try {
+      await active.answerUserInput(selected.id, requestId, phoneAnswer(), questionId);
+      phoneAnswer.set("");
+      phoneNotice.set("Answer sent.");
+      refreshPhoneFeed();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function decidePendingRequest(requestId: string, decision: "approve" | "deny"): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    try {
+      await active.resolveApproval(selected.id, requestId, decision);
+      phoneNotice.set(decision === "approve" ? "Approved." : "Declined.");
+      refreshPhoneFeed();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   async function stopPhoneTurn(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -543,6 +649,7 @@ function App() {
       refreshPhone();
       active.onStateChange(() => {
         refreshPhone();
+        refreshPhoneFeed();
       });
     })();
     return () => {
@@ -752,6 +859,14 @@ function App() {
         {savedFlash() ? (
           <Text class="font-mono text-[11px] text-muted-foreground">{savedFlash()}</Text>
         ) : null}
+        <View class="flex-row gap-2">
+          <ActionButton label="Check login agent" onPress={() => void refreshAgent()} disabled={busy()} />
+          <ActionButton label="Install login agent" onPress={() => void installAgent()} disabled={busy()} />
+          <ActionButton label="Remove login agent" onPress={() => void removeAgent()} disabled={busy()} />
+        </View>
+        {agentStatus() ? (
+          <Text class="text-[11px] text-muted-foreground">{agentStatus()}</Text>
+        ) : null}
       </View>
     );
   }
@@ -796,7 +911,7 @@ function App() {
           ))}
 
           {selected
-            ? card(selected.title, "Read-only mirror of the Mac task.", (
+            ? card(selected.title, "Live task on your Mac — send, steer, or stop it from here.", (
                 <View class="gap-2">
                   <DetailList rows={selected.settings.map((row) => ({ ...row, mono: false, tone: "neutral" as const }))} />
                   {selected.plan.length ? (
@@ -826,6 +941,70 @@ function App() {
                       ) : null}
                     </View>
                   ))}
+                  {phonePending().map((request) => (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
+                        {request.method.includes("permissions")
+                          ? "Permission request"
+                          : request.method.includes("Approval")
+                            ? "Approval needed"
+                            : "Needs your answer"}
+                      </Text>
+                      <Text class="text-xs text-foreground">{request.method}</Text>
+                      {request.method.includes("Approval") || request.method.includes("permissions") ? (
+                        <View class="flex-row gap-2">
+                          <ActionButton
+                            label="Approve"
+                            onPress={() => void decidePendingRequest(request.id, "approve")}
+                            disabled={busy()}
+                          />
+                          <ActionButton
+                            label="Decline"
+                            onPress={() => void decidePendingRequest(request.id, "deny")}
+                            disabled={busy()}
+                          />
+                        </View>
+                      ) : (
+                        <View class="gap-1">
+                          <Editor
+                            value={phoneAnswer()}
+                            language="plaintext"
+                            lineNumbers={false}
+                            placeholder="Your answer…"
+                            onChange={(event: { value: string }) => phoneAnswer.set(event.value)}
+                          />
+                          <ActionButton
+                            label="Send answer"
+                            onPress={() => void answerPendingRequest(request.id)}
+                            disabled={busy()}
+                          />
+                        </View>
+                      )}
+                    </View>
+                  ))}
+                  <Editor
+                    value={phoneImage()}
+                    language="plaintext"
+                    lineNumbers={false}
+                    placeholder="Attach image data URL (data:image/png;base64,…)"
+                    onChange={(event: { value: string }) => phoneImage.set(event.value)}
+                  />
+                  <View class="flex-row gap-2">
+                    <ActionButton
+                      label="Send with image"
+                      onPress={() => void sendPhonePromptWithImage()}
+                      disabled={busy()}
+                    />
+                    <ActionButton label="Refresh feed" onPress={() => refreshPhoneFeed()} disabled={busy()} />
+                  </View>
+                  {phoneFeed().length ? (
+                    <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
+                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Notifications</Text>
+                      {phoneFeed().map((entry) => (
+                        <Text class="text-[11px] text-foreground">{entry.summary}</Text>
+                      ))}
+                    </View>
+                  ) : null}
                   <Editor
                     value={phonePrompt()}
                     language="plaintext"

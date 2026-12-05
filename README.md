@@ -8,7 +8,7 @@ The rewrite keeps the wire format **byte-for-byte compatible** with the shipping
 relay, so the original phone app pairs with this bridge without changes.
 
 ```
-iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  this bridge (nsh)  ──stdio JSONL──▶  codex app-server
+iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──▶  this bridge (nsh)  ──stdio JSONL──▶  codex app-server
         end-to-end encrypted, relay only forwards opaque frames
 ```
 
@@ -31,16 +31,18 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `desktop.ts` | ✅ 3 end-to-end tests |
 | Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 14 UI tests |
 | **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 4 controller tests |
-| Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 19 cargo tests + e2e |
+| Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 20 cargo tests + e2e |
 | Phone thread model (event soup → ordered messages, plan, prompts, token usage, diffs) | `src/client/thread-model.ts` | ✅ 6 tests |
 | Phone screens (search, kinds, plan, steer, settings, feed) | `src/ui/phone-views.ts`, `src/ui/phone-controller.ts` | ✅ 8 tests |
 | Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
-| Phone actions: image attachments, prompt answers, approvals, queueing | `src/ui/phone-controller.ts` | ✅ 3 tests |
+| Phone actions: image attachments (`{type:"image", url}`), prompt answers and approvals as JSON-RPC results, queueing that drains on turn end, steer with `expectedTurnId` | `src/ui/phone-controller.ts`, `src/client/phone-session.ts` | ✅ 4 tests |
 | In-process relay for tests and previews (4001/4002/4003 semantics) | `src/client/memory-relay.ts` | ✅ covered by the client tests |
-| Phone role in the same window (Pair / Tasks / Account screens) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 3 UI tests |
+| Phone role in the same window (Pair / Tasks / Account, answer + approval controls, image data-URL attachment, notification feed) | `App.tsx`, `src/ui/live-phone.ts`, `src/client/profile.ts` | ✅ 3 UI tests |
+| LaunchAgent (`remodex up` equivalent): plist, install/uninstall/status | `src/bridge/launch-agent.ts` | ✅ 2 tests |
+| Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **239 passed / 0 failed** across 23 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **245 passed / 0 failed** across 24 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -59,11 +61,14 @@ Everything the original bridge exposes is either implemented here or listed belo
    trusted-session resolve, pairing-code resolve, `/health`, plus the two APNs push endpoints. nsh
    cannot listen on a socket, so the relay is a plain Rust binary that nsh tests drive through a real
    socket (`tools/e2e-harness.mjs`).
-2. **iPhone client** — the phone role in `src/client/` + `src/ui/phone-*`: QR/trusted pairing,
-   E2EE, reconnect, thread list and search, per-kind message rendering (`chat`, `thinking`,
-   `toolActivity`, `fileChange`, `commandExecution`, `plan`, `userInputPrompt`, `approval`,
-   `subagent`), streaming merges, plan steps, steering, interrupt, per-thread model/effort settings,
-   notification feed, account panel. It is a real client of the same protocol, not a mock.
+2. **iPhone client** — the phone role in `src/client/` + `src/ui/phone-*`: pairing from the QR
+   payload text (paste) or a signed trusted-session resolve, E2EE, reconnect, thread list and
+   search, per-kind message rendering (`chat`, `thinking`, `toolActivity`, `fileChange`,
+   `commandExecution`, `plan`, `userInputPrompt`, `approval`, `subagent`), streaming merges, plan
+   steps, steering (`turn/steer` + `expectedTurnId`), interrupt, per-thread model/effort settings,
+   answer and approval controls for server-initiated requests, image attachments as
+   `{type:"image", url:"data:…"}`, queueing that drains when the running turn ends, a notification
+   feed, and an account panel. It is a real client of the same protocol, not a mock.
 3. **Desktop IPC handoff** — replaced by a file-transported handoff descriptor
    (`src/bridge/handoff.ts`): patch + untracked files are written to a temp root and applied with
    `git apply --3way`. Private macOS IPC ports are not something a sandboxed nsh module may open.
@@ -132,7 +137,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 239 tests, headless, no capabilities needed
+nsh test                # 245 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 8 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787

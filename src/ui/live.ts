@@ -103,6 +103,29 @@ export async function createLiveController(): Promise<BridgeController | null> {
       current = await boot();
       if (!current) pushLog("restart failed");
     },
+    async launchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }> {
+      const active = current;
+      if (!active) return { installed: false, loaded: false, detail: "The bridge is not running." };
+      const status = await active.launchAgentStatus();
+      return { installed: status.installed, loaded: status.loaded, detail: status.detail };
+    },
+    async installLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }> {
+      const active = current;
+      if (!active) return { installed: false, loaded: false, detail: "The bridge is not running." };
+      const status = await active.installLaunchAgent();
+      pushLog(`launch agent installed at ${status.plistPath}`);
+      return { installed: status.installed, loaded: status.loaded, detail: status.detail };
+    },
+    async removeLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }> {
+      const active = current;
+      if (!active) return { installed: false, loaded: false, detail: "The bridge is not running." };
+      const status = await active.removeLaunchAgent();
+      pushLog("launch agent removed");
+      return { installed: status.installed, loaded: status.loaded, detail: status.detail };
+    },
+    liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number } {
+      return current?.liveMirrorStatus() ?? { watching: [], lastPollAt: null, failures: 0 };
+    },
     stop(): void {
       current?.stop();
       current = null;

@@ -4,13 +4,13 @@
 
 ```
                        ┌──────────────────────── iPhone ────────────────────────┐
-                       │ original SwiftUI app (CodexMobile)                     │
+                       │ phone role: same nsh app, iPhone screens (src/client)   │
                        │  pairing payload → E2EE client → JSON-RPC requests      │
                        └───────────────▲────────────────────────┬───────────────┘
                         encrypted      │                        │ encrypted
                         envelopes      │                        │ envelopes
                        ┌───────────────┴────────────────────────▼───────────────┐
-                       │ relay (original Node server, unchanged)                │
+                       │ relay (Rust: relay-server/, remodex-relay)              │
                        │  /relay/{sessionId}?role=mac|iphone|android            │
                        │  forwards opaque frames, keeps one Mac + one phone      │
                        │  /v1/trusted/session/resolve, /v1/pairing/code/resolve │
@@ -136,7 +136,7 @@ code means "someone else owns this session". Send calls made while offline queue
 - `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account) and
   `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the "This iPhone" switch.
 
-## Testing strategy (239 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (245 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -166,7 +166,7 @@ code means "someone else owns this session". Send calls made while offline queue
 | project | `project/quickLocations`, `projectlessRoots`, `listDirectory`, `searchDirectories`, `validatePath`, `createDirectory` |
 | context | `thread/contextWindow/read` (token usage from `~/.codex/sessions/**/*.jsonl`) |
 
-Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through, and `git/transferManagedHandoff`) is forwarded to `codex app-server` with the phone's request id preserved. `git/transferManagedHandoff` stays forwarded because it needs the desktop handoff IPC that nsh does not expose.
+Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through) is forwarded to `codex app-server` with the phone's request id preserved. `git/transferManagedHandoff` is handled locally by `src/bridge/handoff.ts`, which transfers the managed worktree as a patch plus untracked files instead of relying on the private desktop IPC. Server-initiated requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) are forwarded to the phone untouched, and the phone answers them with a JSON-RPC *result* carrying the same id (`src/client/phone-session.ts` → `respondToRequest`).
 
 ## Codex draft helper
 
@@ -219,6 +219,9 @@ grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push
 | `src/bridge/push.ts` | device registration, completion dedupe, preview clamping, tracker over outbound frames |
 | `src/bridge/opencode.ts` | `opencode serve` lifecycle, `opencode:` thread ids, model catalogue |
 | `src/bridge/handoff.ts` | file-transported handoff descriptor instead of private desktop IPC |
+| `src/bridge/live-mirror.ts` | follows the desktop rollout tail for a thread and pushes only unseen messages to the phone (`remodex/history/appended`) — the shared-history behaviour the desktop IPC used to provide |
+| `src/bridge/history.ts` | rollout JSONL → ordered messages (chat / thinking / tool call), used by the mirror and by tests |
+| `src/bridge/launch-agent.ts` | LaunchAgent plist + `install`/`uninstall`/`status` (the `remodex up` equivalent, `launchctl bootstrap gui/<uid>`) |
 
 ## Rust core (`ext/remodex-native`)
 

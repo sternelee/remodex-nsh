@@ -5,10 +5,13 @@
 // the desktop entry point in `App.tsx`.
 
 import process, { spawn } from "process";
-import { exists, mkdir, readFile, rmdir, stat, unlink, writeFile } from "fs/promises";
+import { exists, mkdir, readFile, readdir, rmdir, stat, unlink, writeFile } from "fs/promises";
 import { connect } from "websocket";
 import type { ChildProcess } from "process";
 import { homedir } from "os";
+
+import { createLiveMirror } from "./live-mirror";
+import { createLaunchAgentOperations } from "./launch-agent";
 
 import { createSpawnTransport, createCodexLaunchPlans } from "../codex/transport";
 import type { CodexProcess, CodexSpawn } from "../codex/transport";
@@ -48,7 +51,6 @@ import { createProjectOperations } from "./project";
 import type { ProjectDirent, ProjectFileSystem } from "./project";
 import { readLatestContextWindowUsage } from "./rollout";
 import type { RolloutFile, RolloutFileSystem } from "./rollout";
-import { readdir } from "fs/promises";
 import { composeSanitizedAuthStatusFromSettledResults } from "./account";
 import { createThreadRuntimeSettingsStore } from "./runtime-settings";
 import { BRIDGE_VERSION } from "./session";
@@ -676,11 +678,46 @@ export function createNshCheckpointGit(): CheckpointGit {
   };
 }
 
+
+/** Starts/stops rollout mirroring from the Codex frames the bridge already sees. */
+export function mirrorFromCodexFrame(
+  mirror: { watch(threadId: string): Promise<boolean>; unwatch(threadId: string): void; poll(): Promise<void> },
+  raw: string,
+): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const record = parsed as { method?: unknown; params?: unknown };
+  const method = typeof record.method === "string" ? record.method : "";
+  const params = record.params && typeof record.params === "object" ? (record.params as { threadId?: unknown }) : {};
+  const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+  if (!threadId) return;
+  if (method === "turn/started" || method === "thread/started") {
+    void mirror.watch(threadId).then((watching) => {
+      if (watching) void mirror.poll();
+    });
+    return;
+  }
+  if (method === "turn/completed" || method === "turn/failed") {
+    void mirror.poll().then(() => mirror.unwatch(threadId));
+  }
+}
+
 export interface DesktopBridge {
   session: BridgeSession;
   settings: DesktopSettings;
   codexDescription: string;
   gitRunner: GitRunner;
+  /** launchd status; installing is the `remodex up` equivalent. */
+  launchAgentStatus(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
+  installLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
+  removeLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
+  /** Live mirror of desktop-owned turns into phone notifications. */
+  liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number };
   stop(): void;
 }
 
@@ -872,6 +909,32 @@ export async function startDesktopBridge(options: {
     now,
   });
 
+  const rolloutRoot = joinPath(homeDir, ".codex", "sessions");
+  const liveMirror = createLiveMirror({
+    sessionsRoot: rolloutRoot,
+    fs: createNshRolloutFileSystem(rolloutRoot),
+    notify: (method, params) => refs.session?.notifyPhone(method, params),
+  });
+  const launchAgent = createLaunchAgentOperations({
+    homeDir,
+    programPath: "/usr/local/bin/nsh",
+    programArguments: ["run", "--target", "macos"],
+    environment: { REMODEX_SESSION_ID: settings.sessionId },
+    runner: {
+      run: async (command, args, runOptions) => {
+        const output = await process.run(command, args, runOptions);
+        return { code: output.code ?? 1, stdout: output.stdout, stderr: output.stderr };
+      },
+    },
+    files: {
+      writeFile: (path, text) => writeFile(path, text),
+      readFile: (path) => readFile(path, "utf8"),
+      removeFile: (path) => unlink(path),
+      exists: (path) => exists(path),
+      mkdir: (path) => mkdir(path, { recursive: true }),
+    },
+  });
+
   const session = createBridgeSession({
     sessionId: settings.sessionId,
     relayUrl: settings.relayUrl,
@@ -927,7 +990,12 @@ export async function startDesktopBridge(options: {
     settings,
     codexDescription: codex.describe(),
     gitRunner,
+    launchAgentStatus: () => launchAgent.status(),
+    installLaunchAgent: () => launchAgent.install(),
+    removeLaunchAgent: () => launchAgent.uninstall(),
+    liveMirrorStatus: () => liveMirror.status(),
     stop() {
+      liveMirror.stop();
       session.stop();
       codex.shutdown();
     },

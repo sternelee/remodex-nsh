@@ -12,7 +12,7 @@
 
 import { fromBase64, fromUtf8, randomId, toBase64 } from "../core/encoding";
 import type { JsonValue } from "../core/json";
-import { createRpcPeer, type RpcEnvelope, type RpcPeer, type RpcRequestId } from "../codex/rpc";
+import { createRpcPeer, type RpcEnvelope, type RpcPeer, type RpcRequestId, buildResultEnvelope, buildErrorEnvelope } from "../codex/rpc";
 import type { RelayConnector, RelaySocketLike } from "../relay/client";
 import { RELAY_CLOSE_CODE, buildRelaySocketUrl, classifyRelayClose, shouldReconnectAfterClose } from "../relay/url";
 import { resolveTrustedSession, type HttpPost } from "../relay/trusted-session";
@@ -68,6 +68,12 @@ export interface PhoneSessionOptions {
   cancel?: (handle: unknown) => void;
 }
 
+export interface PhoneServerRequest {
+  id: string;
+  method: string;
+  params: JsonValue;
+}
+
 export interface PhoneSession {
   readonly rpc: RpcPeer;
   state(): PhoneConnectionState;
@@ -84,6 +90,12 @@ export interface PhoneSession {
   interruptTurn(threadId: string, turnId?: string): Promise<JsonValue>;
   accountStatus(): Promise<JsonValue>;
   onNotification(handler: (envelope: RpcEnvelope) => void): void;
+  /** Server-initiated requests (approvals, structured user input) awaiting an answer. */
+  pendingRequests(): PhoneServerRequest[];
+  onServerRequest(handler: (request: PhoneServerRequest) => void): void;
+  /** Sends the JSON-RPC result for a pending server request. */
+  respondToRequest(id: string, result: JsonValue): Promise<void>;
+  rejectRequest(id: string, message: string): Promise<void>;
   onStateChange(handler: (state: PhoneConnectionState) => void): void;
   start(): void;
   /** Resolves once the handshake finished or failed; the production UI ignores it. */
@@ -129,6 +141,8 @@ export function createPhoneSession(options: PhoneSessionOptions): PhoneSession {
 
   const stateHandlers: ((state: PhoneConnectionState) => void)[] = [];
   const notificationHandlers: ((envelope: RpcEnvelope) => void)[] = [];
+  const serverRequestHandlers: ((request: PhoneServerRequest) => void)[] = [];
+  const pending = new Map<string, PhoneServerRequest>();
 
   const rpc = createRpcPeer({
     send: (message) => {
@@ -140,6 +154,20 @@ export function createPhoneSession(options: PhoneSessionOptions): PhoneSession {
   });
   rpc.onNotification((envelope) => {
     for (const handler of notificationHandlers) handler(envelope);
+  });
+  // Approvals and structured user-input prompts arrive as server *requests* and must
+  // be answered with a JSON-RPC result; without this hook they hang the turn.
+  rpc.onServerRequest((envelope) => {
+    const id = String(envelope.id ?? "");
+    const method = typeof envelope.method === "string" ? envelope.method : "";
+    if (!id || !method) return;
+    const request: PhoneServerRequest = {
+      id,
+      method,
+      params: (envelope.params ?? {}) as JsonValue,
+    };
+    pending.set(id, request);
+    for (const handler of serverRequestHandlers) handler(request);
   });
 
   function setState(next: PhoneConnectionState): void {
@@ -390,6 +418,19 @@ export function createPhoneSession(options: PhoneSessionOptions): PhoneSession {
     },
     onNotification: (handler) => {
       notificationHandlers.push(handler);
+    },
+    onServerRequest: (handler) => {
+      serverRequestHandlers.push(handler);
+      for (const request of pending.values()) handler(request);
+    },
+    pendingRequests: () => [...pending.values()],
+    respondToRequest: async (id, result) => {
+      pending.delete(id);
+      await sendText(JSON.stringify(buildResultEnvelope(id, result)));
+    },
+    rejectRequest: async (id, message) => {
+      pending.delete(id);
+      await sendText(JSON.stringify(buildErrorEnvelope(id, -32000, message)));
     },
     onStateChange: (handler) => {
       stateHandlers.push(handler);

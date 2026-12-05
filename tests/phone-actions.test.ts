@@ -14,6 +14,7 @@ interface FakeCodex {
     onMessage: (handler: (raw: string) => void) => void;
   };
   deliver: (value: unknown) => void;
+  results: () => Array<{ id?: string; result?: JsonValue; error?: JsonValue }>;
   lastRequest: () => { id?: string; method?: string; params?: JsonValue };
   requests: () => Array<{ method?: string; params?: JsonValue }>;
 }
@@ -48,6 +49,16 @@ function fakeCodex(): FakeCodex {
       if (handler) handler(JSON.stringify(value));
     },
     lastRequest: () => JSON.parse(sent[sent.length - 1] ?? "{}") as { id?: string; method?: string; params?: JsonValue },
+    results: () =>
+      sent
+        .map((raw) => {
+          try {
+            return JSON.parse(raw) as { id?: string; method?: string; result?: JsonValue; error?: JsonValue };
+          } catch {
+            return {};
+          }
+        })
+        .filter((message) => typeof message.method !== "string" && message.id !== undefined),
     requests: () =>
       sent
         .map((raw) => {
@@ -62,6 +73,7 @@ function fakeCodex(): FakeCodex {
 }
 
 interface Rig {
+  relay: ReturnType<typeof createMemoryRelay>;
   bridge: BridgeSession;
   controller: Awaited<ReturnType<typeof createPhoneController>>;
   codex: FakeCodex;
@@ -91,7 +103,7 @@ async function pairController(): Promise<Rig> {
     connector: relay.connector,
     post: async () => ({ status: 404, body: { message: "no relay http in tests" } }),
   });
-  return { bridge, controller, codex, pairingText };
+  return { relay, bridge, controller, codex, pairingText };
 }
 
 async function waitFor(check: () => boolean, timeoutMs = 4_000): Promise<void> {
@@ -120,27 +132,41 @@ test("a prompt can carry image attachments as turn input parts", async () => {
   const params = request.params as { threadId: string; input: Array<{ type: string }> };
   expect(params.threadId).toBe("thread_img");
   expect(params.input.map((part) => part.type)).toEqual(["text", "image"]);
-  expect(JSON.stringify(params.input[1])).toContain("shot.png");
+  expect(params.input[1]).toEqual({ type: "image", url: "data:image/png;base64,aGVsbG8=" });
   rig.controller.stop();
   rig.bridge.stop();
 });
 
-test("prompt answers and approvals reach the Mac as RPC calls", async () => {
+test("prompt answers and approvals resolve the pending server request", async () => {
   const rig = await pairController();
   await rig.controller.connect(rig.pairingText);
   await waitFor(() => rig.controller.snapshot().state === "encrypted");
 
-  await rig.controller.answerUserInput("thread_ask", "item_1", "Use the staging branch");
-  await rig.bridge.settle();
-  let request = rig.codex.lastRequest();
-  expect(request.method).toBe("tool/requestUserInput");
-  expect(JSON.stringify(request.params)).toContain("Use the staging branch");
+  rig.codex.deliver({
+    jsonrpc: "2.0",
+    id: "srv_1",
+    method: "item/tool/requestUserInput",
+    params: { threadId: "thread_ask", questions: [{ id: "q1", question: "Which branch?" }] },
+  });
+  await waitFor(() => rig.controller.pendingRequests().length === 1);
+  await rig.controller.answerUserInput("thread_ask", "srv_1", "Use the staging branch");
+  await waitFor(() => rig.codex.results().some((entry) => entry.id === "srv_1"));
+  const answer = rig.codex.results().find((entry) => entry.id === "srv_1");
+  expect(JSON.stringify(answer?.result)).toContain("Use the staging branch");
+  expect(JSON.stringify(answer?.result)).toContain("q1");
+  expect(rig.controller.pendingRequests().length).toBe(0);
 
-  await rig.controller.resolveApproval("thread_ask", "review_1", "deny");
-  await rig.bridge.settle();
-  request = rig.codex.lastRequest();
-  expect(request.method).toBe("review/start");
-  expect(JSON.stringify(request.params)).toContain("deny");
+  rig.codex.deliver({
+    jsonrpc: "2.0",
+    id: "srv_2",
+    method: "item/commandExecution/requestApproval",
+    params: { threadId: "thread_ask" },
+  });
+  await waitFor(() => rig.controller.pendingRequests().length === 1);
+  await rig.controller.resolveApproval("thread_ask", "srv_2", "deny");
+  await waitFor(() => rig.codex.results().some((entry) => entry.id === "srv_2"));
+  const approval = rig.codex.results().find((entry) => entry.id === "srv_2");
+  expect(approval?.result).toEqual({ decision: "decline" });
   rig.controller.stop();
   rig.bridge.stop();
 });
@@ -162,6 +188,28 @@ test("prompts typed while a turn runs are queued instead of dropped", async () =
   expect(first).toBe(null);
   expect(rig.controller.queuedPrompts("thread_queue")).toEqual(["Also update the changelog"]);
   expect(rig.codex.requests().some((message) => message.method === "turn/start")).toBe(false);
+
+  rig.codex.deliver({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "thread_queue", turnId: "turn_1" } });
+  await waitFor(() =>
+    rig.codex.requests().some((message) => JSON.stringify(message.params ?? {}).includes("Also update the changelog"))
+  );
+  expect(rig.controller.queuedPrompts("thread_queue")).toEqual([]);
+  rig.controller.stop();
+  rig.bridge.stop();
+});
+
+test("steering sends expectedTurnId with text input parts", async () => {
+  const rig = await pairController();
+  await rig.controller.connect(rig.pairingText);
+  await waitFor(() => rig.controller.snapshot().state === "encrypted");
+
+  await rig.controller.steerTurn("thread_steer", "Try the other approach", "turn_7");
+  await waitFor(() => rig.codex.requests().some((message) => message.method === "turn/steer"));
+  const request = rig.codex.requests().filter((message) => message.method === "turn/steer").pop();
+  const params = request?.params as { threadId?: string; expectedTurnId?: string; input?: unknown };
+  expect(params.threadId).toBe("thread_steer");
+  expect(params.expectedTurnId).toBe("turn_7");
+  expect(JSON.stringify(params.input)).toContain("Try the other approach");
   rig.controller.stop();
   rig.bridge.stop();
 });

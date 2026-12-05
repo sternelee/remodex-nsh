@@ -126,6 +126,7 @@ export function previewPhoneController(): PhoneUiController {
       return threads.filter((thread) => (thread.title ?? "").toLowerCase().includes(needle));
     },
     notificationFeed: () => [],
+    pendingRequests: () => [],
     openThreadModel: () => null,
     openThread: async (threadId) => {
       const thread = sample.find((item) => item.id === threadId);

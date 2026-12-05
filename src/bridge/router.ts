@@ -257,6 +257,20 @@ export interface BridgeRouterOptions {
   onCompatibilityWarning?: (message: string) => void;
 }
 
+/** True for `{id, result|error}` envelopes the phone sends back to the app-server. */
+export function isPhoneResponseEnvelope(raw: string): boolean {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return false;
+  }
+  if (!isRecord(parsed)) return false;
+  const id = parsed.id;
+  const hasId = typeof id === "string" || typeof id === "number";
+  return hasId && parsed.method === undefined && (parsed.result !== undefined || parsed.error !== undefined);
+}
+
 export type BridgeOutcome = "handled" | "forwarded" | "ignored";
 
 export interface BridgeRouter {
@@ -364,7 +378,12 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
   function handle(raw: string): BridgeOutcome {
     const request = parseBridgeMessage(raw);
     if (!request) {
-      // Non-JSON or response envelopes are not bridge business.
+      // A phone-issued *response* (approval decision, prompt answer) carries an id
+      // and no method; it belongs to the Codex app-server, not the bridge.
+      if (isPhoneResponseEnvelope(raw)) {
+        options.forwardToCodex(raw);
+        return "forwarded";
+      }
       options.onUnhandled?.(raw);
       return "ignored";
     }

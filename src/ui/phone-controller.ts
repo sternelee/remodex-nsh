@@ -65,9 +65,16 @@ export interface PhoneUiController {
     images: Array<{ mimeType: string; dataBase64: string; name?: string }>
   ): Promise<string | null>;
   /** Answers a `tool/requestUserInput` / `item/tool/requestUserInput` prompt. */
-  answerUserInput(threadId: string, itemId: string, answer: string): Promise<void>;
+  answerUserInput(
+    threadId: string,
+    requestId: string,
+    answer: string,
+    questionId?: string
+  ): Promise<void>;
   /** Records an approval decision for an auto-approval review item. */
-  resolveApproval(threadId: string, itemId: string, decision: "approve" | "deny"): Promise<void>;
+  resolveApproval(threadId: string, requestId: string, decision: "approve" | "deny"): Promise<void>;
+  /** Server-initiated requests (approvals, prompts) still awaiting an answer. */
+  pendingRequests(): Array<{ id: string; method: string; params: JsonValue }>;
   /** Prompts typed while a turn was running, drained by the next send. */
   queuedPrompts(threadId: string): string[];
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
@@ -150,6 +157,30 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
                 : method;
     feed.unshift({ method, summary });
     if (feed.length > 50) feed.pop();
+    if ((method === "turn/completed" || method === "turn/failed") && threadId) {
+      void drainQueue(threadId);
+    }
+  }
+
+  /**
+   * Follow-up prompts typed while a turn was running are sent as soon as that turn
+   * settles, so the phone never reports a prompt as sent when it is still queued.
+   */
+  async function drainQueue(threadId: string): Promise<void> {
+    const list = queued.get(threadId);
+    if (!list || !list.length) return;
+    const next = list.shift();
+    if (!list.length) queued.delete(threadId);
+    else queued.set(threadId, list);
+    if (!next || !session) return;
+    try {
+      await session.startTurn(threadId, next);
+    } catch (error) {
+      const list2 = queued.get(threadId) ?? [];
+      list2.unshift(next);
+      queued.set(threadId, list2);
+      feed.unshift({ method: "turn/start", summary: error instanceof Error ? error.message : String(error) });
+    }
   }
 
   const handlers: ((snapshot: PhoneUiSnapshot) => void)[] = [];
@@ -286,11 +317,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     steerTurn: async (threadId, text, turnId) => {
       const current = requireSession("Sending guidance");
       if (!requireLive()) throw new Error("The secure channel is not ready yet.");
-      await current.rpc.request("turn/steer", {
-        threadId,
-        turnId: turnId ?? null,
-        input: [{ type: "text", text: text.trim() }],
-      });
+      const input: JsonValue[] = [{ type: "text", text: text.trim() } as JsonValue];
+      const params: Record<string, JsonValue> = { threadId, input };
+      if (turnId) params.expectedTurnId = turnId;
+      await current.rpc.request("turn/steer", params as unknown as JsonValue);
     },
     updateThreadSettings: async (threadId, settings) => {
       const current = requireSession("Updating the task settings");
@@ -332,12 +362,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       if (prompt) input.push({ type: "text", text: prompt } as JsonValue);
       for (const image of images) {
         if (!image.dataBase64) continue;
-        input.push({
-          type: "image",
-          mimeType: image.mimeType,
-          dataBase64: image.dataBase64,
-          ...(image.name ? { name: image.name } : {}),
-        } as JsonValue);
+        const url = image.dataBase64.startsWith("data:")
+          ? image.dataBase64
+          : `data:${image.mimeType || "image/png"};base64,${image.dataBase64}`;
+        input.push({ type: "image", url } as JsonValue);
       }
       if (!input.length) throw new Error("A prompt needs text or at least one image.");
       const result = await current.rpc.request("turn/start", {
@@ -346,32 +374,49 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       } as unknown as JsonValue);
       return readTurnId(result as JsonValue);
     },
-    answerUserInput: async (threadId, itemId, answer) => {
+    answerUserInput: async (threadId, requestId, answer, questionId) => {
       const current = requireSession("Answering the prompt");
       const text = answer.trim();
       if (!text) throw new Error("Type an answer before sending it.");
-      await current.rpc.request("tool/requestUserInput", {
-        threadId,
-        itemId,
-        answer: { kind: "text", text },
-      } as unknown as JsonValue);
-      const model = models.get(threadId);
-      model?.applyNotification("item/completed", { threadId, item: { id: itemId, type: "userInputPrompt", text } });
-    },
-    resolveApproval: async (threadId, itemId, decision) => {
-      const current = requireSession("Sending the approval");
-      await current.rpc.request("review/start", {
-        threadId,
-        itemId,
-        decision,
-      } as unknown as JsonValue);
+      const request = current.pendingRequests().find((entry) => entry.id === requestId);
+      if (!request) throw new Error("That prompt is no longer waiting for an answer.");
+      const params = (request.params ?? {}) as Record<string, JsonValue>;
+      const questions = Array.isArray(params.questions) ? (params.questions as JsonValue[]) : [];
+      const first = questions.length ? (questions[0] as Record<string, JsonValue>) : null;
+      const key =
+        questionId ||
+        (first && typeof first.id === "string" ? first.id : requestId);
+      await current.respondToRequest(requestId, { answers: { [key]: { answers: [text] } } } as unknown as JsonValue);
       const model = models.get(threadId);
       model?.applyNotification("item/completed", {
         threadId,
-        item: { id: itemId, type: "autoApprovalReview", text: decision === "approve" ? "Approved" : "Denied" },
+        item: { id: requestId, type: "userInputPrompt", text },
+      });
+    },
+    resolveApproval: async (threadId, requestId, decision) => {
+      const current = requireSession("Sending the approval");
+      const request = current.pendingRequests().find((entry) => entry.id === requestId);
+      if (!request) throw new Error("That approval is no longer pending.");
+      const params = (request.params ?? {}) as Record<string, JsonValue>;
+      const normalized = request.method.trim();
+      const accepted = decision === "approve";
+      const result: JsonValue =
+        normalized === "item/permissions/requestApproval"
+          ? ({ permissions: accepted ? (params.permissions ?? {}) : {}, scope: "turn" } as unknown as JsonValue)
+          : ({ decision: accepted ? "accept" : "decline" } as unknown as JsonValue);
+      await current.respondToRequest(requestId, result);
+      const model = models.get(threadId);
+      model?.applyNotification("item/completed", {
+        threadId,
+        item: {
+          id: requestId,
+          type: "autoApprovalReview",
+          text: accepted ? "Approved" : "Declined",
+        },
       });
     },
     queuedPrompts: (threadId) => [...(queued.get(threadId) ?? [])],
+    pendingRequests: () => (session ? session.pendingRequests() : []),
     interruptTurn: async (threadId, turnId) => {
       const current = requireSession("Stopping the turn");
       await current.interruptTurn(threadId, turnId);

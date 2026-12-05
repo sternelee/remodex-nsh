@@ -26,6 +26,10 @@ export interface BridgeController {
   updateSettings(next: Partial<BridgeControllerSettings>): Promise<void>;
   /** Restarts the relay connection (new pairing window). */
   restart(): Promise<void>;
+  launchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }>;
+  installLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }>;
+  removeLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }>;
+  liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number };
   stop(): void;
   logLines(): string[];
 }
@@ -95,6 +99,10 @@ export function previewController(): BridgeController {
       return Promise.resolve();
     },
     restart: () => Promise.resolve(),
+    launchAgent: async () => ({ installed: false, loaded: false, detail: "Login agent needs the live bridge." }),
+    installLaunchAgent: async () => ({ installed: false, loaded: false, detail: "Login agent needs the live bridge." }),
+    removeLaunchAgent: async () => ({ installed: false, loaded: false, detail: "Login agent needs the live bridge." }),
+    liveMirrorStatus: () => ({ watching: [], lastPollAt: null, failures: 0 }),
     stop: () => {},
     logLines: () => log.slice(),
   };
