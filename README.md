@@ -23,9 +23,12 @@ iPhone (original SwiftUI app)  ──WSS──▶  relay  ──WSS──▶  th
 | Relay client (roles, close codes, backoff, queueing) | `src/relay/url.ts`, `client.ts`, `registration.ts`, `trusted-session.ts` | ✅ 11 tests |
 | Codex app-server transport (launch plans, JSONL framing, fallbacks) | `src/codex/transport.ts` | ✅ 10 tests |
 | JSON-RPC peer (ids, timeouts, pending map, server requests) | `src/codex/rpc.ts`, `app-server.ts` | ✅ |
-| Phone routing: initialize compatibility gate, account status, runtime settings, git, workspace, forward everything else | `src/bridge/router.ts`, `local-handlers.ts`, `account.ts`, `compat.ts`, `runtime-settings.ts`, `git.ts`, `workspace.ts` | ✅ 35 tests |
+| Phone routing: initialize compatibility gate, account status, runtime settings, forward everything else | `src/bridge/router.ts`, `account.ts`, `compat.ts`, `runtime-settings.ts` | ✅ 21 tests |
+| Local git surface: status/diff/commit/push/pull/branches/log/stash/reset, drafts via `codex exec`, PRs via `gh`, stacked actions | `src/bridge/git.ts`, `codex-exec.ts`, `local-handlers.ts` | ✅ 24 tests |
+| Workspace reads (`workspace/readFile`, `readImage`) | `src/bridge/workspace.ts` | ✅ 6 tests |
+| Project folder picker (`project/*`) and context-window usage from rollout JSONL | `src/bridge/project.ts`, `rollout.ts` | ✅ 14 tests |
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `desktop.ts` | ✅ 3 end-to-end tests |
-| Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 5 UI tests |
+| Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 14 UI tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
 `nsh check` is clean, `nsh test` is **122 passed / 0 failed**, `nsh build` emits a 394 KB bytecode
@@ -56,7 +59,7 @@ the original binary:
 {
   "capabilities": {
     "fs": { "read": ["${homeDir}", "${dataDir}"], "write": ["${dataDir}"] },
-    "process": { "execute": ["codex", "git", "echo"], "env": ["HOME", "PATH"] },
+    "process": { "execute": ["codex", "git", "gh", "echo"], "env": ["HOME", "PATH", "USERPROFILE", "SystemRoot"] },
     "network": { "hosts": ["relay.remodex.dev", "*.remodex.dev", "localhost"], "sockets": ["127.0.0.1:9001"] }
   }
 }
@@ -64,7 +67,9 @@ the original binary:
 
 `process`, `websocket` and `fetch` are **desktop-only** capabilities. Under `nsh test` (headless)
 they are unavailable, so every host-dependent piece is injected (`RelayConnector`, `CodexSpawn`,
-`HttpPost`, `GitRunner`, `WorkspaceFileSystem`) and tests use fakes. The UI detects a missing
+`HttpPost`, `GitRunner`, `WorkspaceFileSystem`, `ProjectFileSystem`, `RolloutFileSystem`,
+`ExecSpawner`) and tests use fakes. `codex` covers both `codex app-server` and the
+`codex exec` draft helper; `gh` is used only for `git/createPullRequest`. The UI detects a missing
 capability at startup and falls back to a labelled preview instead of crashing.
 
 State lives in `${dataDir}` (`~/Library/Application Support/<bundle>` or `~/.remodex`):
@@ -83,7 +88,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # same UI for the phone canvas
 nsh run --target web
 
-nsh test                # 122 tests, headless, no capabilities needed
+nsh test                # 156 tests, headless, no capabilities needed
 nsh check               # TypeScript 7 type check
 nsh build               # compile to .nsh/out
 nsh package             # bundle the app

@@ -7,6 +7,9 @@ import type { GitOperations } from "./git";
 import { GIT_LOCAL_METHODS } from "./git";
 import type { WorkspaceOperations } from "./workspace";
 import { WORKSPACE_READ_METHODS } from "./workspace";
+import type { ProjectOperations } from "./project";
+import { PROJECT_LOCAL_METHODS } from "./project";
+import type { ContextUsageResult } from "./rollout";
 
 export interface LocalHandlerError {
   errorCode?: string;
@@ -83,6 +86,30 @@ export function createGitHandler(git: GitOperations): BridgeHandler {
           return await git.createBranch(cwd, params);
         case "git/remoteUrl":
           return await git.remoteUrl(cwd);
+        case "git/log":
+          return await git.log(cwd);
+        case "git/stash":
+          return await git.stash(cwd);
+        case "git/stashPop":
+          return await git.stashPop(cwd);
+        case "git/resetToRemote":
+          return await git.resetToRemote(cwd, params);
+        case "git/branchesWithStatus":
+          return await git.branchesWithStatus(cwd);
+        case "git/generateCommitMessage":
+          return await git.generateCommitMessage(cwd, params);
+        case "git/generatePullRequestDraft":
+          return await git.generatePullRequestDraft(cwd, params);
+        case "git/createPullRequest":
+          return await git.createPullRequest(cwd, params);
+        case "git/runStackedAction":
+          return await git.runStackedAction(cwd, params, {
+            sendNotification: (method, notificationParams) => {
+              context.track?.(
+                Promise.resolve(context.send(JSON.stringify({ jsonrpc: "2.0", method, params: notificationParams }))),
+              );
+            },
+          });
         default:
           throw new Error(`Unsupported git method: ${method}`);
       }
@@ -103,6 +130,65 @@ export function createWorkspaceHandler(workspace: WorkspaceOperations): BridgeHa
       ? workspace.readImage(params)
       : workspace.readFile(params);
     respond(request, context, work, "workspace_error");
+    return true;
+  };
+}
+
+/** Serves the phone's folder picker from the local filesystem. */
+export function createProjectHandler(project: ProjectOperations): BridgeHandler {
+  const methods = new Set<string>(PROJECT_LOCAL_METHODS as readonly string[]);
+  return (request, context) => {
+    if (!request.method || !methods.has(request.method)) return false;
+    if (request.id === undefined) return true;
+    const params = isRecord(request.params) ? request.params : {};
+    const work = (async () => {
+      switch (request.method) {
+        case "project/quickLocations":
+          return await project.quickLocations();
+        case "project/projectlessRoots":
+          return await project.projectlessRoots();
+        case "project/listDirectory":
+          return await project.listDirectory(params);
+        case "project/searchDirectories":
+          return await project.searchDirectories(params);
+        case "project/validatePath":
+          return await project.validatePath(params);
+        case "project/createDirectory":
+          return await project.createDirectory(params);
+        default:
+          throw new Error(`Unsupported project method: ${request.method}`);
+      }
+    })();
+    respond(request, context, work, "project_error");
+    return true;
+  };
+}
+
+/** Answers `thread/contextWindow/read` from the local Codex rollout files. */
+export function createThreadContextHandler(options: {
+  read(params: { threadId: string; turnId?: string | null }): Promise<ContextUsageResult | null>;
+}): BridgeHandler {
+  return (request, context) => {
+    if (request.method !== "thread/contextWindow/read") return false;
+    if (request.id === undefined) return true;
+    const params = isRecord(request.params) ? request.params : {};
+    const threadId = normalizeNonEmptyString(params.threadId) ?? normalizeNonEmptyString(params.thread_id);
+    const work = (async () => {
+      if (!threadId) {
+        throw {
+          errorCode: "missing_thread_id",
+          userMessage: "thread/contextWindow/read requires a threadId.",
+        };
+      }
+      const turnId = normalizeNonEmptyString(params.turnId) ?? normalizeNonEmptyString(params.turn_id);
+      const result = await options.read({ threadId, turnId: turnId ?? null });
+      return {
+        threadId,
+        usage: result ? result.usage : null,
+        rolloutPath: result ? result.rolloutPath : null,
+      };
+    })();
+    respond(request, context, work, "thread_context_error");
     return true;
   };
 }

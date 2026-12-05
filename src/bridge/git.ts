@@ -1,3 +1,5 @@
+import type { JsonObject } from "../core/json";
+
 // Local git actions requested by the phone.
 // Mirrors phodex-bridge/src/git-handler.js: the bridge runs git in the bound
 // working directory and answers with the same result shapes the iPhone decodes.
@@ -181,10 +183,26 @@ export function parseDiffTotals(numstat: string): GitDiffTotals {
   return totals;
 }
 
+/** Runs `codex exec` with a JSON schema and returns the parsed object. */
+export type StructuredCodexRunner = (request: {
+  cwd: string;
+  model: string;
+  prompt: string;
+  schema: Record<string, unknown>;
+}) => Promise<Record<string, unknown>>;
+
+/** Runs the GitHub CLI (`gh`) and returns stdout. */
+export type GitHubCliRunner = (args: string[], cwd: string) => Promise<string>;
+
 export interface GitOperationsOptions {
   runGit: GitRunner;
   /** Async on hosts without synchronous stat (the nsh sandbox). */
   isDirectory?: (path: string) => boolean | Promise<boolean>;
+  /** Optional: powers commit-message and pull-request drafts. */
+  runStructuredCodex?: StructuredCodexRunner;
+  /** Optional: powers `git/createPullRequest`. */
+  runGitHubCli?: GitHubCliRunner;
+  readFile?: (path: string) => Promise<string>;
   now?: () => number;
 }
 
@@ -208,6 +226,76 @@ export interface GitOperations {
   checkout(cwd: string, params?: { branch?: unknown } | null): Promise<{ status: GitStatus }>;
   createBranch(cwd: string, params?: { name?: unknown } | null): Promise<{ status: GitStatus }>;
   remoteUrl(cwd: string): Promise<{ url: string; ownerRepo: string | null }>;
+  log(cwd: string): Promise<{ commits: GitLogCommit[] }>;
+  stash(cwd: string): Promise<{ success: boolean; message: string }>;
+  stashPop(cwd: string): Promise<{ success: boolean; message: string }>;
+  resetToRemote(cwd: string, params?: { confirm?: unknown } | null): Promise<{ success: boolean; status: GitStatus }>;
+  branchesWithStatus(cwd: string): Promise<GitBranchesWithStatus>;
+  generateCommitMessage(cwd: string, params?: { model?: unknown } | null): Promise<CommitDraft>;
+  generatePullRequestDraft(cwd: string, params?: { model?: unknown; baseBranch?: unknown } | null): Promise<PullRequestDraft>;
+  createPullRequest(cwd: string, params?: { title?: unknown; body?: unknown; baseBranch?: unknown; pushBeforeCreate?: unknown } | null): Promise<{
+    url: string | null;
+    alreadyExisted: boolean;
+  }>;
+  createFeatureBranch(cwd: string, params?: StackedActionParams | null): Promise<{ name: string }>;
+  runStackedAction(
+    cwd: string,
+    params?: StackedActionParams | null,
+    hooks?: { sendNotification?: (method: string, params: JsonObject) => void },
+  ): Promise<StackedActionResult>;
+}
+
+/** Parameters accepted by `git/runStackedAction`. */
+export interface StackedActionParams {
+  action?: unknown;
+  message?: unknown;
+  commitMessage?: unknown;
+  featureBranch?: unknown;
+  featureBranchName?: unknown;
+  branchName?: unknown;
+  featureBranchPrefix?: unknown;
+  progressId?: unknown;
+  title?: unknown;
+  body?: unknown;
+  baseBranch?: unknown;
+}
+
+export interface StackedActionResult {
+  action: StackedGitAction;
+  branch: { status: string; name?: string };
+  commit: { status: string; hash?: string; commitSha?: string; subject?: string; branch?: string; summary?: string };
+  push: Record<string, unknown>;
+  pr: { status?: string; url?: string | null; alreadyExisted?: boolean };
+  status: GitStatus;
+}
+
+export interface GitLogCommit {
+  hash: string;
+  message: string;
+  author: string;
+  date: string;
+}
+
+export interface GitBranchesWithStatus {
+  branches: string[];
+  branchesCheckedOutElsewhere: string[];
+  worktreePathByBranch: Record<string, string>;
+  current: string;
+  default: string | null;
+  defaultBranch: string | null;
+  localCheckoutPath: string | null;
+  status: GitStatus;
+}
+
+export interface CommitDraft {
+  subject: string;
+  body: string;
+  fullMessage: string;
+}
+
+export interface PullRequestDraft {
+  title: string;
+  body: string;
 }
 
 export function parseOwnerRepo(remoteUrl: string): string | null {
@@ -226,6 +314,7 @@ export function parseOwnerRepo(remoteUrl: string): string | null {
 export function createGitOperations(options: GitOperationsOptions): GitOperations {
   const runGit = options.runGit;
   const isDirectory = options.isDirectory ?? (() => true);
+  const now = options.now ?? (() => Date.now());
 
   async function git(cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<string> {
     const result = await runGit(args, cwd, { timeoutMs });
@@ -508,6 +597,334 @@ export function createGitOperations(options: GitOperationsOptions): GitOperation
     return { url, ownerRepo: parseOwnerRepo(url) };
   }
 
+  async function log(cwd: string): Promise<{ commits: GitLogCommit[] }> {
+    const output = await git(cwd, ["log", "-20", "--format=%H%x00%s%x00%an%x00%aI"]).catch(() => "");
+    const commits: GitLogCommit[] = [];
+    for (const line of output.trim().split("\n")) {
+      if (!line) continue;
+      const [hash, message, author, date] = line.split("\0");
+      commits.push({
+        hash: (hash ?? "").substring(0, 7),
+        message: message ?? "",
+        author: author ?? "",
+        date: date ?? "",
+      });
+    }
+    return { commits };
+  }
+
+  async function stash(cwd: string): Promise<{ success: boolean; message: string }> {
+    const output = await git(cwd, ["stash", "push", "--include-untracked"]);
+    // git reports a no-op stash on stdout; that is not a failure.
+    const saved = !output.includes("No local changes");
+    return { success: saved, message: output.trim() };
+  }
+
+  async function stashPop(cwd: string): Promise<{ success: boolean; message: string }> {
+    try {
+      const output = await git(cwd, ["stash", "pop"]);
+      return { success: true, message: output.trim() };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw gitError("stash_pop_conflict", message || "Stash pop failed due to conflicts.");
+    }
+  }
+
+  async function resetToRemote(
+    cwd: string,
+    params?: { confirm?: unknown } | null,
+  ): Promise<{ success: boolean; status: GitStatus }> {
+    if (params?.confirm !== "discard_runtime_changes") {
+      throw gitError("confirmation_required", 'This action requires params.confirm === "discard_runtime_changes".');
+    }
+    const hasUpstream = await git(cwd, ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"])
+      .then(() => true)
+      .catch(() => false);
+    if (hasUpstream) {
+      await git(cwd, ["fetch"]).catch(() => "");
+      await git(cwd, ["reset", "--hard", "@{u}"]);
+    } else {
+      await git(cwd, ["checkout", "--", "."]).catch(() => "");
+    }
+    await git(cwd, ["clean", "-fd"]).catch(() => "");
+    return { success: true, status: await status(cwd) };
+  }
+
+  async function worktreePathByBranch(cwd: string): Promise<Record<string, string>> {
+    const output = await git(cwd, ["worktree", "list", "--porcelain"]).catch(() => "");
+    const map: Record<string, string> = {};
+    let currentPath: string | null = null;
+    for (const line of output.split("\n")) {
+      if (line.startsWith("worktree ")) {
+        currentPath = line.slice("worktree ".length).trim();
+        continue;
+      }
+      if (line.startsWith("branch refs/heads/")) {
+        const branch = line.slice("branch refs/heads/".length).trim();
+        if (currentPath) map[branch] = currentPath;
+      }
+    }
+    return map;
+  }
+
+  async function branchesWithStatus(cwd: string): Promise<GitBranchesWithStatus> {
+    const listed = await branches(cwd);
+    const worktrees = await worktreePathByBranch(cwd);
+    const root = listed.localCheckoutPath ?? cwd;
+    return {
+      ...listed,
+      worktreePathByBranch: worktrees,
+      status: await status(root),
+    };
+  }
+
+  function writerModel(params?: { model?: unknown } | null): string {
+    const requested = typeof params?.model === "string" ? params.model.trim() : "";
+    return requested || DEFAULT_GIT_WRITER_MODEL;
+  }
+
+  function requireStructuredRunner(): StructuredCodexRunner {
+    if (!options.runStructuredCodex) {
+      throw gitError("codex_exec_unavailable", "Codex CLI is not available on this Mac.");
+    }
+    return options.runStructuredCodex;
+  }
+
+  async function commitDraftContext(cwd: string): Promise<{ branch: string; statusText: string; patch: string }> {
+    const snapshot = await status(cwd);
+    const statusText = [
+      `Branch: ${snapshot.branch ?? "detached"}`,
+      `Ahead: ${snapshot.ahead}`,
+      `Files:`,
+      ...snapshot.files.map((file) => `- ${file.path} (${file.status ?? "modified"})`),
+    ].join("\n");
+    const patch = truncateDraftPatch((await diff(cwd)).patch);
+    return { branch: snapshot.branch ?? "detached", statusText, patch };
+  }
+
+  async function generateCommitMessage(
+    cwd: string,
+    params?: { model?: unknown } | null,
+  ): Promise<CommitDraft> {
+    const runner = requireStructuredRunner();
+    const context = await commitDraftContext(cwd);
+    const prompt = [
+      "Write a git commit message for the staged and unstaged changes below.",
+      "Reply with a concise imperative subject (max 60 characters), an optional body,",
+      "and the full message joining them with a blank line.",
+      "",
+      context.statusText,
+      "",
+      "Patch:",
+      context.patch || "(no textual changes)",
+    ].join("\n");
+    const draft = await runner({ cwd, model: writerModel(params), prompt, schema: { ...COMMIT_DRAFT_SCHEMA } });
+    return normalizeCommitDraft(draft, context.branch);
+  }
+
+  async function generatePullRequestDraft(
+    cwd: string,
+    params?: { model?: unknown; baseBranch?: unknown } | null,
+  ): Promise<PullRequestDraft> {
+    const runner = requireStructuredRunner();
+    const base = typeof params?.baseBranch === "string" && params.baseBranch.trim()
+      ? params.baseBranch.trim()
+      : (await branches(cwd)).defaultBranch;
+    const context = await commitDraftContext(cwd);
+    const commits = await git(cwd, ["log", `${base ?? "HEAD"}..HEAD`, "--format=%s"]).catch(() => "");
+    const patch = truncateDraftPatch((await diff(cwd)).patch);
+    const prompt = [
+      `Write a pull request title and body for the changes on ${context.branch} versus ${base ?? "HEAD"}.`,
+      "Use a short title and a body with a summary and a test plan.",
+      "",
+      "Commits:",
+      commits.trim() || "(no commits yet)",
+      "",
+      context.statusText,
+      "",
+      "Patch:",
+      patch || "(no textual changes)",
+    ].join("\n");
+    const draft = await runner({ cwd, model: writerModel(params), prompt, schema: { ...PULL_REQUEST_DRAFT_SCHEMA } });
+    return normalizePullRequestDraft(draft, context.branch);
+  }
+
+  async function createPullRequest(
+    cwd: string,
+    params?: { title?: unknown; body?: unknown; baseBranch?: unknown; pushBeforeCreate?: unknown } | null,
+  ): Promise<{ url: string | null; alreadyExisted: boolean }> {
+    const runGh = options.runGitHubCli;
+    if (!runGh) throw gitError("github_cli_unavailable", "The GitHub CLI (gh) is not available on this Mac.");
+    const existing = await runGh(["pr", "view", "--json", "url"], cwd).catch(() => "");
+    const existingUrl = parsePullRequestUrl(existing);
+    if (existingUrl) return { url: existingUrl, alreadyExisted: true };
+
+    const title = typeof params?.title === "string" ? params.title.trim() : "";
+    const body = typeof params?.body === "string" ? params.body : "";
+    const base = typeof params?.baseBranch === "string" ? params.baseBranch.trim() : "";
+    const args = ["pr", "create"];
+    if (title) args.push("--title", title);
+    if (body) args.push("--body", body);
+    if (base) args.push("--base", base);
+    try {
+      const output = await runGh(args, cwd);
+      return { url: parsePullRequestUrl(output), alreadyExisted: false };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (/already exists/i.test(message)) {
+        const url = parsePullRequestUrl(message);
+        return { url, alreadyExisted: true };
+      }
+      throw gitError("create_pull_request_failed", message || "Failed to create the pull request.");
+    }
+  }
+
+  function normalizeStackedAction(rawAction: unknown): StackedGitAction {
+    const action = typeof rawAction === "string" ? rawAction.trim() : "";
+    const known = (STACKED_GIT_ACTIONS as readonly string[]).includes(action);
+    if (!known) throw gitError("invalid_git_action", "Unknown git action.");
+    return action as StackedGitAction;
+  }
+
+  async function branchExists(cwd: string, name: string): Promise<boolean> {
+    return await git(cwd, ["rev-parse", "--verify", `refs/heads/${name}`]).then(() => true).catch(() => false);
+  }
+
+  async function defaultFeatureBranchName(cwd: string, params?: StackedActionParams | null): Promise<string> {
+    const rawPrefix = typeof params?.featureBranchPrefix === "string" ? params.featureBranchPrefix.trim() : "";
+    const prefix = rawPrefix || "remodex/mobile-pr";
+    const stamp = new Date(now()).toISOString().replace(/[-:T.Z]/g, "").slice(0, 14);
+    const base = `${prefix}-${stamp}`;
+    let candidate = base;
+    for (let index = 2; await branchExists(cwd, candidate); index += 1) {
+      candidate = `${base}-${index}`;
+    }
+    return candidate;
+  }
+
+  async function createFeatureBranch(
+    cwd: string,
+    params?: StackedActionParams | null,
+  ): Promise<{ name: string }> {
+    const requested = firstNonEmptyLine(params?.featureBranchName ?? params?.branchName);
+    const name = requested || await defaultFeatureBranchName(cwd, params);
+    if (!/^[\w./-]+$/.test(name) || name.startsWith("-") || name.endsWith("/") || name.includes("..")) {
+      throw gitError("invalid_branch_name", `'${name}' is not a valid branch name.`);
+    }
+    if (await branchExists(cwd, name)) {
+      throw gitError("branch_exists", `Branch '${name}' already exists.`);
+    }
+    try {
+      await git(cwd, ["checkout", "-b", name]);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw gitError("create_branch_failed", message || "Failed to create branch.");
+    }
+    return { name };
+  }
+
+  async function currentBranchName(cwd: string): Promise<string> {
+    const raw = await git(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]).catch(() => "");
+    const name = raw.trim();
+    return name && name !== "HEAD" ? name : "";
+  }
+
+  async function runStackedAction(
+    cwd: string,
+    params?: StackedActionParams | null,
+    hooks: { sendNotification?: (method: string, params: JsonObject) => void } = {},
+  ): Promise<StackedActionResult> {
+    const action = normalizeStackedAction(params?.action);
+    const progressId = typeof params?.progressId === "string" && params.progressId.trim()
+      ? params.progressId.trim()
+      : null;
+    const emitPhase = (phase: string, status: string): void => {
+      if (!progressId || !hooks.sendNotification) return;
+      hooks.sendNotification(GIT_STACKED_PROGRESS_METHOD, { progressId, phase, status });
+    };
+
+    const initialStatus = await status(cwd);
+    const wantsCommit = action === "commit" || action === "commit_push" || action === "commit_push_pr";
+    const wantsPr = action === "create_pr" || action === "commit_push_pr";
+    const result: StackedActionResult = {
+      action,
+      branch: { status: params?.featureBranch === true ? "created" : "skipped_not_requested" },
+      commit: { status: "skipped_not_requested" },
+      push: { status: "skipped_not_requested" },
+      pr: { status: "skipped_not_requested" },
+      status: initialStatus,
+    };
+
+    if (params?.featureBranch === true) {
+      emitPhase("branch", "started");
+      const created = await createFeatureBranch(cwd, params);
+      result.branch = { status: "created", name: created.name };
+      emitPhase("branch", "completed");
+    }
+
+    if (action === "push" && initialStatus.dirty) {
+      throw gitError("dirty_worktree", "Commit or stash local changes before pushing.");
+    }
+    if (action === "create_pr" && initialStatus.dirty) {
+      throw gitError("dirty_worktree", "Commit local changes before creating a PR.");
+    }
+
+    if (wantsCommit) {
+      const beforeCommit = await status(cwd);
+      if (beforeCommit.dirty) {
+        emitPhase("commit", "started");
+        const message = params?.commitMessage ?? params?.message;
+        const committed = await commit(cwd, { message });
+        result.commit = {
+          status: "created",
+          ...committed,
+          commitSha: committed.hash,
+          subject: firstNonEmptyLine(message),
+        };
+        emitPhase("commit", "completed");
+      } else if (action === "commit") {
+        throw gitError("nothing_to_commit", "Nothing to commit.");
+      } else {
+        result.commit = { status: "skipped_clean" };
+        emitPhase("commit", "skipped");
+      }
+    }
+
+    const beforePush = await status(cwd);
+    const shouldPush = action === "push"
+      || action === "commit_push"
+      || action === "commit_push_pr"
+      || (action === "create_pr" && (!beforePush.tracking || beforePush.ahead > 0));
+    if (shouldPush) {
+      if (action === "push" && !beforePush.canPush) {
+        throw gitError("nothing_to_push", "Nothing to push.");
+      }
+      if (action === "commit_push" && result.commit.status === "skipped_clean" && !beforePush.canPush) {
+        throw gitError("nothing_to_commit", "Nothing to commit or push.");
+      }
+      if (beforePush.dirty) {
+        throw gitError("dirty_worktree", "Commit or stash local changes before pushing.");
+      }
+      emitPhase("push", "started");
+      result.push = { state: "pushed", ...(await push(cwd) as Record<string, unknown>) };
+      emitPhase("push", "completed");
+    }
+
+    if (wantsPr) {
+      emitPhase("createPR", "started");
+      result.pr = await createPullRequest(cwd, {
+        title: params?.title,
+        body: params?.body,
+        baseBranch: params?.baseBranch,
+        pushBeforeCreate: false,
+      });
+      emitPhase("createPR", "completed");
+    }
+
+    result.status = await status(cwd);
+    return result;
+  }
+
   return {
     resolveCwd,
     isInsideWorkTree,
@@ -521,8 +938,66 @@ export function createGitOperations(options: GitOperationsOptions): GitOperation
     checkout,
     createBranch,
     remoteUrl,
+    log,
+    stash,
+    stashPop,
+    resetToRemote,
+    branchesWithStatus,
+    generateCommitMessage,
+    generatePullRequestDraft,
+    createPullRequest,
+    createFeatureBranch,
+    runStackedAction,
   };
 }
+
+/** Clips a patch so a huge diff never blows the draft prompt budget. */
+export function truncateDraftPatch(patch: string): string {
+  if (utf8Length(patch) <= GIT_DRAFT_PATCH_MAX_BYTES) return patch;
+  const suffix = "\n\n[patch truncated]";
+  // Keep the result inside the budget even though the marker adds bytes.
+  const keep = Math.max(0, GIT_DRAFT_PATCH_MAX_BYTES - utf8Length(suffix));
+  return `${patch.slice(0, keep)}${suffix}`;
+}
+
+function utf8Length(text: string): number {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0) ?? 0;
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
+
+/** Falls back to the branch name when the model returns a partial draft. */
+export function normalizeCommitDraft(draft: Record<string, unknown>, fallbackSubject = "Update files"): CommitDraft {
+  const subject = typeof draft.subject === "string" && draft.subject.trim()
+    ? draft.subject.trim().split("\n")[0].trim()
+    : fallbackSubject;
+  const body = typeof draft.body === "string" ? draft.body.trim() : "";
+  const fullMessage = typeof draft.fullMessage === "string" && draft.fullMessage.trim()
+    ? draft.fullMessage.trim()
+    : body ? `${subject}\n\n${body}` : subject;
+  return { subject, body, fullMessage };
+}
+
+export function normalizePullRequestDraft(
+  draft: Record<string, unknown>,
+  fallbackTitle = "Update files",
+): PullRequestDraft {
+  const title = typeof draft.title === "string" && draft.title.trim()
+    ? draft.title.trim().split("\n")[0].trim()
+    : fallbackTitle;
+  const body = typeof draft.body === "string" ? draft.body.trim() : "";
+  return { title, body };
+}
+
+/** Extracts the first GitHub pull-request URL from CLI output. */
+export function parsePullRequestUrl(text: string): string | null {
+  const match = text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/i);
+  return match ? match[0].trim() : null;
+}
+
 
 /** Bridge-owned git methods that the router can answer without Codex. */
 export const GIT_LOCAL_METHODS = [
@@ -533,26 +1008,63 @@ export const GIT_LOCAL_METHODS = [
   "git/push",
   "git/pull",
   "git/branches",
+  "git/branchesWithStatus",
   "git/checkout",
   "git/createBranch",
   "git/remoteUrl",
-] as const;
-
-/** Methods this bridge deliberately leaves to Codex (model/gh-backed). */
-export const GIT_FORWARDED_METHODS = [
-  "git/generateCommitMessage",
-  "git/generatePullRequestDraft",
-  "git/createPullRequest",
-  "git/runStackedAction",
   "git/log",
   "git/stash",
   "git/stashPop",
   "git/resetToRemote",
+  "git/generateCommitMessage",
+  "git/generatePullRequestDraft",
+  "git/createPullRequest",
+  "git/runStackedAction",
+] as const;
+
+/** Model/gh-backed git methods the bridge answers itself through `codex exec`. */
+export const STACKED_GIT_ACTIONS = ["commit", "push", "create_pr", "commit_push", "commit_push_pr"] as const;
+export type StackedGitAction = (typeof STACKED_GIT_ACTIONS)[number];
+export const GIT_STACKED_PROGRESS_METHOD = "git/stackedAction/progress";
+
+export const GIT_DRAFT_TIMEOUT_MS = 120_000;
+export const DEFAULT_GIT_WRITER_MODEL = "gpt-5.4-mini";
+export const GIT_DRAFT_PATCH_MAX_BYTES = 80_000;
+export const GITHUB_CLI_TIMEOUT_MS = 120_000;
+
+const COMMIT_DRAFT_SCHEMA = {
+  type: "object",
+  properties: {
+    subject: { type: "string" },
+    body: { type: "string" },
+    fullMessage: { type: "string" },
+  },
+  required: ["subject", "body", "fullMessage"],
+  additionalProperties: false,
+} as const;
+
+const PULL_REQUEST_DRAFT_SCHEMA = {
+  type: "object",
+  properties: {
+    title: { type: "string" },
+    body: { type: "string" },
+  },
+  required: ["title", "body"],
+  additionalProperties: false,
+} as const;
+
+/** Methods this bridge deliberately leaves to the desktop runtime. */
+export const GIT_FORWARDED_METHODS = [
   "git/createWorktree",
   "git/createManagedWorktree",
   "git/removeWorktree",
   "git/removeWorktreeSafely",
   "git/listManagedWorktrees",
   "git/transferManagedHandoff",
-  "git/branchesWithStatus",
 ] as const;
+
+/** First non-empty line of a commit message, trimmed. */
+export function firstNonEmptyLine(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.split("\n").map((line) => line.trim()).find((line) => line.length > 0) ?? "";
+}

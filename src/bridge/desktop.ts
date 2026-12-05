@@ -4,10 +4,10 @@
 // `fs`), so tests inject fakes instead of importing it. It is imported only by
 // the desktop entry point in `App.tsx`.
 
-import process from "process";
-import { spawn } from "process";
+import process, { spawn } from "process";
 import { exists, mkdir, readFile, stat, writeFile } from "fs/promises";
 import { connect } from "websocket";
+import type { ChildProcess } from "process";
 import { homedir } from "os";
 
 import { createSpawnTransport, createCodexLaunchPlans } from "../codex/transport";
@@ -18,10 +18,16 @@ import type { BridgeSession } from "./session";
 import type { RelayConnector, RelaySocketLike } from "../relay/client";
 import type { HttpPost } from "../relay/trusted-session";
 import { createGitOperations } from "./git";
+import { createGitHubCliRunner, createStructuredCodexRunner, type ExecProcess } from "./codex-exec";
 import type { GitRunner } from "./git";
 import { createWorkspaceOperations } from "./workspace";
 import type { WorkspaceFileSystem, WorkspaceFileStat } from "./workspace";
-import { createGitHandler, createWorkspaceHandler } from "./local-handlers";
+import { createGitHandler, createProjectHandler, createThreadContextHandler, createWorkspaceHandler } from "./local-handlers";
+import { createProjectOperations } from "./project";
+import type { ProjectDirent, ProjectFileSystem } from "./project";
+import { readLatestContextWindowUsage } from "./rollout";
+import type { RolloutFile, RolloutFileSystem } from "./rollout";
+import { readdir } from "fs/promises";
 import { composeSanitizedAuthStatusFromSettledResults } from "./account";
 import { createThreadRuntimeSettingsStore } from "./runtime-settings";
 import { BRIDGE_VERSION } from "./session";
@@ -195,6 +201,80 @@ export function createNshGitRunner(): GitRunner {
 }
 
 /** `fs/promises` behind `createWorkspaceOperations`' file-system shape. */
+/** Folder picker backed by the real filesystem. */
+export function createNshProjectFileSystem(): ProjectFileSystem {
+  return {
+    async realpath(path: string): Promise<string> {
+      return path;
+    },
+    async stat(path: string): Promise<{ isDirectory: boolean } | null> {
+      try {
+        const info = await stat(path);
+        return { isDirectory: info.isDirectory() };
+      } catch {
+        return null;
+      }
+    },
+    async readdir(path: string): Promise<ProjectDirent[]> {
+      const entries = await readdir(path, { withFileTypes: true });
+      // nsh's Dirent only exposes `isDirectory`; a symlinked folder is still
+      // listed as a folder, and the search walk below never loops on it because
+      // visited paths are tracked by resolved location.
+      return entries.map((entry) => ({
+        name: entry.name,
+        isDirectory: entry.isDirectory(),
+        isSymbolicLink: false,
+      }));
+    },
+    async mkdir(path: string): Promise<void> {
+      await mkdir(path);
+    },
+  };
+}
+
+/** Rollout reader for `thread/contextWindow/read`, limited to Codex sessions. */
+export function createNshRolloutFileSystem(sessionsRoot: string): RolloutFileSystem {
+  async function walk(directoryPath: string, depth: number, found: RolloutFile[]): Promise<void> {
+    if (depth > 6 || found.length > 400) return;
+    let entries: { name: string; isDirectory: boolean }[];
+    try {
+      entries = (await readdir(directoryPath, { withFileTypes: true })).map((entry) => ({
+        name: entry.name,
+        isDirectory: entry.isDirectory(),
+      }));
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const childPath = joinPath(directoryPath, entry.name);
+      if (entry.isDirectory) {
+        await walk(childPath, depth + 1, found);
+        continue;
+      }
+      if (!entry.name.endsWith(".jsonl")) continue;
+      try {
+        const info = await stat(childPath);
+        found.push({ path: childPath, mtimeMs: info.mtimeMs });
+      } catch {
+        // A file that vanished between listing and stat is simply skipped.
+      }
+    }
+  }
+
+  return {
+    async listRolloutFiles(root: string): Promise<RolloutFile[]> {
+      const found: RolloutFile[] = [];
+      await walk(root === sessionsRoot ? sessionsRoot : root, 0, found);
+      return found;
+    },
+    async readTail(path: string, maxBytes: number): Promise<Uint8Array> {
+      const bytes = await readFile(path);
+      if (bytes.length <= maxBytes) return bytes;
+      return bytes.slice(bytes.length - maxBytes, bytes.length);
+    },
+  };
+}
+
 export function createNshWorkspaceFileSystem(): WorkspaceFileSystem {
   return {
     async stat(path: string): Promise<WorkspaceFileStat | null> {
@@ -232,6 +312,22 @@ export function createNshWorkspaceFileSystem(): WorkspaceFileSystem {
     },
     isAbsolute(path: string): boolean {
       return path.startsWith("/");
+    },
+  };
+}
+
+/** Adapts an nsh `process.spawn` child to the draft-runner process surface. */
+function adaptChild(child: ChildProcess): ExecProcess {
+  return {
+    write: (text: string) => child.write(text),
+    end: () => child.end(),
+    kill: () => child.kill(),
+    onStdout: (handler: (chunk: string) => void) => child.on("stdout", handler),
+    onStderr: (handler: (chunk: string) => void) => child.on("stderr", handler),
+    onExit: (handler: (result: { code: number | null; signal?: string | null; error?: string }) => void) => {
+      child.on("exit", (result: { code?: number | null; signal?: string | null; error?: string | null }) => {
+        handler({ code: result.code ?? null, signal: result.signal ?? null, error: result.error ?? undefined });
+      });
     },
   };
 }
@@ -304,11 +400,39 @@ export async function startDesktopBridge(options: {
 
   const codex = createNshCodexIo({ cwd: settings.workspaceDir ?? homeDir });
   const gitRunner = createNshGitRunner();
-  const git = createGitOperations({ runGit: gitRunner, isDirectory: (path) => exists(path) });
+  const codexCommands = [
+    "codex",
+    joinPath(homeDir, "Applications/Codex.app/Contents/Resources/codex"),
+    "/Applications/Codex.app/Contents/Resources/codex",
+  ];
+  const git = createGitOperations({
+    runGit: gitRunner,
+    isDirectory: (path: string) => exists(path),
+    runStructuredCodex: createStructuredCodexRunner({
+      spawn: (command, args, spawnOptions) => adaptChild(spawn(command, args, { ...spawnOptions, lines: true })),
+      mkdir: async (path: string) => {
+        await mkdir(path, { recursive: true });
+      },
+      writeFile: (path: string, text: string) => writeFile(path, text),
+      readFile: (path: string) => readFile(path, "utf8"),
+      tempRoot: joinPath(dataDir, "tmp"),
+      commands: codexCommands,
+    }),
+    runGitHubCli: createGitHubCliRunner({
+      run: (command, args, runOptions) => process.run(command, args, runOptions),
+    }),
+  });
   const workspace = createWorkspaceOperations({
     fs: createNshWorkspaceFileSystem(),
     imageRoots: [joinPath(dataDir, "images"), joinPath(homeDir, ".codex", "cache")],
   });
+  const project = createProjectOperations({
+    fs: createNshProjectFileSystem(),
+    homeDir,
+    allowedRoots: options.settings?.workspaceDir ? [options.settings.workspaceDir] : [],
+    codexHome: joinPath(homeDir, ".codex"),
+  });
+  const rolloutFs = createNshRolloutFileSystem(joinPath(homeDir, ".codex", "sessions"));
   const refs: { session: BridgeSession | null } = { session: null };
 
   // Both the phone and the local window read this same sanitized shape.
@@ -394,7 +518,19 @@ export async function startDesktopBridge(options: {
       const snapshot = runtimeSettings.commit(threadId, params, { source: "phone" });
       return snapshot ? { runtimeSettings: snapshot } : null;
     },
-    extraHandlers: [createGitHandler(git), createWorkspaceHandler(workspace)],
+    extraHandlers: [
+      createGitHandler(git),
+      createWorkspaceHandler(workspace),
+      createProjectHandler(project),
+      createThreadContextHandler({
+        read: (params) => readLatestContextWindowUsage({
+          threadId: params.threadId,
+          turnId: params.turnId ?? null,
+          sessionsRoot: joinPath(homeDir, ".codex", "sessions"),
+          fs: rolloutFs,
+        }),
+      }),
+    ],
     onStatus: options.onStatus,
     onSecureError: options.onSecureError,
   });

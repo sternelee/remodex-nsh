@@ -123,3 +123,25 @@ code means "someone else owns this session". Send calls made while offline queue
 - **Protocol truth** comes from `tools/interop-harness.mjs`, which drives the original Node bridge
   and the nsh implementation against each other in one process.
 - **UI** is exercised through `nsh/test`'s accessibility tree (`open`, `press`, `waitUntil`).
+
+## Bridge-owned methods (executed on the Mac, never forwarded to Codex),
+
+| Group | Methods |
+| --- | --- |
+| initialize gate | `initialize`, `initialized` (compatibility gate for iOS < 2.0, `remodexRuntimeSettingsVersion: 2`) |
+| account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
+| runtime settings | `thread/settings/update` (forwarded, then committed to the store and mirrored as `remodex/runtimeSettings/updated`) |
+| git | `status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `branchesWithStatus`, `checkout`, `createBranch`, `remoteUrl`, `log`, `stash`, `stashPop`, `resetToRemote`, `generateCommitMessage`, `generatePullRequestDraft`, `createPullRequest`, `runStackedAction` (+ `git/stackedAction/progress` notifications) |
+| workspace | `workspace/readFile`, `workspace/readImage` |
+| project | `project/quickLocations`, `projectlessRoots`, `listDirectory`, `searchDirectories`, `validatePath`, `createDirectory` |
+| context | `thread/contextWindow/read` (token usage from `~/.codex/sessions/**/*.jsonl`) |
+
+Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through, worktree and managed-handoff methods) is forwarded to `codex app-server` with the phone's request id preserved.
+
+## Codex draft helper
+
+`git/generateCommitMessage` and `git/generatePullRequestDraft` run
+`codex exec --ephemeral -C <cwd> -m gpt-5.4-mini --output-schema <schema.json> -o <out.json> -`
+with the prompt on stdin (`src/bridge/codex-exec.ts`, 120 s timeout, patch clipped to 80 KiB,
+fallback to the Codex.app bundle when the `codex` binary is missing). `git/createPullRequest`
+shells out to `gh` (120 s timeout, `pr list` then `pr create`).
