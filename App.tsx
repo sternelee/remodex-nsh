@@ -1,6 +1,7 @@
-import { Clipboard, Scroll, Text, View, effect, mount, signal } from "nsh";
-import { Button, DiffView, Editor } from "nsh/base";
+import { Clipboard, Picker, Scroll, Text, View, effect, mount, signal } from "nsh";
+import { Button, DiffView, Editor, Select } from "nsh/base";
 import type { JSX } from "nsh/types";
+import { toBase64 } from "./src/core/encoding";
 import type { JsonValue } from "./src/core/json";
 
 import { PREVIEW_NOTICE, previewController } from "./src/ui/controller";
@@ -44,6 +45,19 @@ const SCREENS: { id: Screen; label: string }[] = [
   { id: "chats", label: "Chats" },
   { id: "tools", label: "Tools" },
   { id: "settings", label: "Settings" },
+];
+
+const MODEL_ITEMS = [
+  { value: "gpt-5.4", title: "gpt-5.4" },
+  { value: "gpt-5.4-mini", title: "gpt-5.4-mini" },
+  { value: "gpt-5.1-codex", title: "gpt-5.1-codex" },
+  { value: "gpt-5.1-codex-mini", title: "gpt-5.1-codex-mini" },
+];
+
+const EFFORT_ITEMS = [
+  { value: "low", title: "low" },
+  { value: "medium", title: "medium" },
+  { value: "high", title: "high" },
 ];
 
 const PHONE_SCREENS: { id: Screen; label: string }[] = [
@@ -618,6 +632,19 @@ function App() {
     phonePending.set(active.pendingRequests());
   }
 
+  /** Photo-library picker: nsh exposes the library, not a camera capture API. */
+  async function attachFromLibrary(): Promise<void> {
+    try {
+      const [picked] = await Picker.pickImages();
+      if (!picked) return;
+      const bytes = new Uint8Array(await picked.file.arrayBuffer());
+      phoneImage.set(`data:${picked.file.type || "image/jpeg"};base64,${toBase64(bytes)}`);
+      pushToolLine(`Attached ${picked.file.name || "image"} (${picked.size.width}×${picked.size.height})`);
+    } catch (error) {
+      pushToolLine(`Photo picker unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async function sendPhonePromptWithImage(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -903,6 +930,13 @@ function App() {
             <ActionButton label="Register device" onPress={() => void registerPush()} disabled={busy()} />
           </View>
         ))}
+        {card("Terminal", "A shell on this Mac, owned by the bridge.", (
+          <View class="flex-row gap-2">
+            <ActionButton label="Start shell" onPress={() => void runBridgeMethod("terminal/start", {})} disabled={busy()} />
+            <ActionButton label="Stop shell" onPress={() => void runBridgeMethod("terminal/stop", {})} disabled={busy()} />
+            <ActionButton label="Shell status" onPress={() => void runBridgeMethod("terminal/status", {})} disabled={busy()} />
+          </View>
+        ))}
         {card("Bridge log", "Replies for the buttons above.", (
           <View class="gap-0.5">
             {toolLines().length ? (
@@ -1107,6 +1141,7 @@ function App() {
                       onPress={() => void sendPhonePromptWithImage()}
                       disabled={busy()}
                     />
+                    <ActionButton label="Pick photo" onPress={() => void attachFromLibrary()} disabled={busy()} />
                     <ActionButton label="Refresh feed" onPress={() => refreshPhoneFeed()} disabled={busy()} />
                   </View>
                   {phoneFeed().length ? (
@@ -1140,19 +1175,17 @@ function App() {
                     <ActionButton label="Steer turn" onPress={() => void steerPhonePrompt()} disabled={busy()} />
                   </View>
                   <View class="flex-row gap-2">
-                    <Editor
-                      value={phoneModel()}
-                      language="plaintext"
-                      lineNumbers={false}
-                      placeholder="model (gpt-5.1-codex)"
-                      onChange={(event: { value: string }) => phoneModel.set(event.value)}
+                    <Select
+                      items={MODEL_ITEMS}
+                      value={phoneModel() || null}
+                      placeholder="model"
+                      onChange={(event: { value: string | null }) => phoneModel.set(event.value ?? "")}
                     />
-                    <Editor
-                      value={phoneEffort()}
-                      language="plaintext"
-                      lineNumbers={false}
-                      placeholder="effort (high)"
-                      onChange={(event: { value: string }) => phoneEffort.set(event.value)}
+                    <Select
+                      items={EFFORT_ITEMS}
+                      value={phoneEffort() || null}
+                      placeholder="effort"
+                      onChange={(event: { value: string | null }) => phoneEffort.set(event.value ?? "")}
                     />
                   </View>
                   <View class="flex-row gap-2">

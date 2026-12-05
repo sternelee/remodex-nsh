@@ -114,7 +114,7 @@ test("the tools screen exposes git, pets, voice and push actions", async () => {
   app.press("Tools");
   await app.waitUntil(() => app.texts().some((text) => text.includes("Git status")));
   const texts = app.texts().join("\n");
-  for (const label of ["Git status", "Git diff", "Git log", "List pets", "OpenCode models", "Transcribe", "Register device", "Bridge log"]) {
+  for (const label of ["Git status", "Git diff", "Git log", "List pets", "OpenCode models", "Transcribe", "Register device", "Bridge log", "Start shell", "Shell status"]) {
     expect(texts.includes(label)).toBe(true);
   }
 });

@@ -12,6 +12,7 @@ import { homedir } from "os";
 
 import { createLiveMirror } from "./live-mirror";
 import { createAccountActions, createThreadHandler, createThreadOperations } from "./threads";
+import { TERMINAL_OUTPUT_METHOD, createTerminalHandler, createTerminalOperations } from "./terminal";
 import { createLaunchAgentOperations } from "./launch-agent";
 
 import { createSpawnTransport, createCodexLaunchPlans } from "../codex/transport";
@@ -940,6 +941,21 @@ export async function startDesktopBridge(options: {
     },
   });
 
+  const terminal = createTerminalOperations({
+    spawn: (command, args, spawnOptions) =>
+      adaptChild(
+        spawn(command, args, {
+          ...(spawnOptions.cwd ? { cwd: spawnOptions.cwd } : {}),
+          stdin: "pipe",
+          lines: true,
+        }),
+      ),
+    cwd: options.settings?.workspaceDir ?? undefined,
+    onOutput: (chunk) => {
+      refs.session?.notifyPhone(TERMINAL_OUTPUT_METHOD, { data: chunk });
+    },
+  });
+
   const rolloutRoot = joinPath(homeDir, ".codex", "sessions");
   const liveMirror = createLiveMirror({
     sessionsRoot: rolloutRoot,
@@ -994,6 +1010,7 @@ export async function startDesktopBridge(options: {
     extraHandlers: [
       createGitHandler(git),
       threadHandler,
+      createTerminalHandler(terminal),
       createWorkspaceHandler(workspace, {
         checkpoints,
         revert,

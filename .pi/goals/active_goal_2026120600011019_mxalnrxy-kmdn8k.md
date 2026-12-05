@@ -5,12 +5,12 @@
   "status": "active",
   "autoContinue": true,
   "usage": {
-    "tokensUsed": 1937963,
-    "activeSeconds": 8041
+    "tokensUsed": 1991515,
+    "activeSeconds": 8167
   },
   "sisyphus": false,
   "createdAt": "2026-12-05T16:01:10.198Z",
-  "updatedAt": "2026-12-05T18:26:09.473Z",
+  "updatedAt": "2026-12-05T18:28:29.381Z",
   "activePath": ".pi/goals/active_goal_2026120600011019_mxalnrxy-kmdn8k.md"
 }
 
@@ -23,5 +23,5 @@
 - Status: running
 - Auto-continue: on
 - Sisyphus mode: no
-- Time spent: 2h14m01s
-- Tokens used: 1.9M (1,937,963) tokens
+- Time spent: 2h16m07s
+- Tokens used: 2M (1,991,515) tokens
