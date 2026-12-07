@@ -24,6 +24,12 @@ import {
 } from "./src/ui/phone-models";
 import type { PhoneModelOption } from "./src/ui/phone-models";
 import {
+  previewBody,
+  previewFooter,
+  previewHeader,
+  previewMemo,
+} from "./src/ui/phone-file-preview";
+import {
   diffForTurn,
   revertBlockReason,
   revertSummary,
@@ -261,6 +267,8 @@ function App() {
   const phoneSkills = signal<PhoneSkill[]>([]);
   const phonePlugins = signal<PhonePlugin[]>([]);
   const phoneMentionQuery = signal("");
+  const phoneFile = signal<{ header: string; text: string; footer: string; path: string } | null>(null);
+  const phoneFileMemos = new Map<string, { ifByteLength: number; ifMtimeMs?: number }>();
   const phonePlanSupported = signal(true);
   // The Mac's live `model/list`; empty until the first task opens, so the
   // picker falls back to the built-in list until the catalog arrives.
@@ -1112,6 +1120,35 @@ function App() {
     }
   }
 
+  /** Opens a path the turn touched, reusing the memo so an unchanged file is cheap. */
+  async function openPhoneFile(path: string): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    const cwd = modelThreadCwd(selected.id);
+    busy.set(true);
+    try {
+      const memo = phoneFileMemos.get(`${selected.id}:${path}`);
+      const preview = await active.readWorkspaceFile(path, cwd, memo);
+      if (!preview) {
+        phoneNotice.set("The Mac did not send this file's contents.");
+        return;
+      }
+      phoneFileMemos.set(`${selected.id}:${path}`, previewMemo(preview));
+      const body = previewBody(preview);
+      phoneFile.set({
+        path: preview.path,
+        header: previewHeader(preview),
+        text: body.text,
+        footer: previewFooter(body),
+      });
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   /** Asks the bridge whether the task's last diff can be undone, then does it. */
   async function revertPhoneChanges(): Promise<void> {
     const active = phone();
@@ -1799,6 +1836,20 @@ function App() {
                   {selected.rows.length === 0 ? (
                     <Text class="text-xs text-muted-foreground">no readable turns</Text>
                   ) : null}
+                  {phoneFile() ? (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          {phoneFile()?.header ?? ""}
+                        </Text>
+                        <ActionButton label="Close" onPress={() => phoneFile.set(null)} disabled={busy()} />
+                      </View>
+                      <Text class="text-[11px] text-foreground">{phoneFile()?.text ?? ""}</Text>
+                      {phoneFile()?.footer ? (
+                        <Text class="text-[10px] text-muted-foreground">{phoneFile()?.footer ?? ""}</Text>
+                      ) : null}
+                    </View>
+                  ) : null}
                   {selected.rows.map((row) => (
                     <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
                       <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
@@ -1809,6 +1860,13 @@ function App() {
                         <Text class={row.failed ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
                           {row.detail}
                         </Text>
+                      ) : null}
+                      {row.path ? (
+                        <ActionButton
+                          label={`Open ${row.path.split("/").pop() ?? row.path}`}
+                          onPress={() => void openPhoneFile(row.path ?? "")}
+                          disabled={busy()}
+                        />
                       ) : null}
                     </View>
                   ))}

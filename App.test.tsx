@@ -120,6 +120,25 @@ test("phone tasks screen lists the preview tasks and its prompt box", async () =
   expect(app.texts()).toContain("Rename");
 });
 
+test("opening a file the task touched shows its contents", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Fix the flaky handshake test"));
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Open Bridge.swift"));
+
+  await app.press("Open Bridge.swift");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("preview file content")));
+  // The card names the file and offers a way out of it.
+  // The card header carries the file name, size and line count.
+  expect(app.texts().some((text) => text.includes("BRIDGE.SWIFT · 1 LINE"))).toBe(true);
+  await app.press("Close");
+  await app.waitUntil(() => !app.texts().some((text) => text.includes("preview file content")));
+});
+
 test("archiving a preview task asks the Mac and clears the open task", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

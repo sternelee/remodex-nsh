@@ -590,6 +590,56 @@ test("reverting a turn's diff goes through the bridge's preview and apply", asyn
   bridge.stop();
 });
 
+test("opening a file sends the memo and reports an unchanged answer", async () => {
+  const seen: Array<{ params: Record<string, JsonValue> }> = [];
+  const { bridge, controller } = await rig({
+    extraHandlers: [
+      (request, context) => {
+        if (request.method !== "workspace/readFile") return false;
+        const params = (request.params ?? {}) as Record<string, JsonValue>;
+        seen.push({ params });
+        const unchanged = typeof params.ifByteLength === "number";
+        context.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: unchanged
+              ? { path: "/repo/src/a.ts", notModified: true, byteLength: 12, mtimeMs: 7 }
+              : {
+                  path: "/repo/src/a.ts",
+                  fileName: "a.ts",
+                  byteLength: 12,
+                  mtimeMs: 7,
+                  encoding: "utf-8",
+                  content: "export const a = 1;",
+                  lineCount: 1,
+                },
+          })
+        );
+        return true;
+      },
+    ],
+  });
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  await waitFor(() => controller.snapshot().state === "encrypted");
+
+  const preview = await controller.readWorkspaceFile("/repo/src/a.ts", "/repo");
+  expect(preview?.content).toBe("export const a = 1;");
+  expect(preview?.notModified).toBe(false);
+  expect(seen[0]?.params).toEqual({ path: "/repo/src/a.ts", includeContent: true, cwd: "/repo" });
+
+  // The second open carries the memo, and the Mac answers "unchanged".
+  const memo = preview ? { ifByteLength: preview.byteLength, ifMtimeMs: preview.mtimeMs ?? undefined } : undefined;
+  const again = await controller.readWorkspaceFile("/repo/src/a.ts", "/repo", memo);
+  expect(again?.notModified).toBe(true);
+  expect(again?.content).toBe("");
+  expect(seen[1]?.params.ifByteLength).toBe(12);
+  expect(seen[1]?.params.ifMtimeMs).toBe(7);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("plan mode support is probed once and cached", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

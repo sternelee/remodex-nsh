@@ -104,6 +104,16 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    readWorkspaceFile: async (path: string) => ({
+      path,
+      fileName: path.split("/").pop() ?? path,
+      byteLength: 42,
+      mtimeMs: null,
+      encoding: "utf-8",
+      content: "// preview file content\n",
+      lineCount: 1,
+      notModified: false,
+    }),
     revertPreview: async () => ({
       canRevert: true,
       affectedFiles: ["src/ui/live-phone.ts"],
@@ -126,7 +136,12 @@ export function previewPhoneController(): PhoneUiController {
             items: [
               { id: "p1", type: "userMessage", role: "user", text: "Make the reconnect test deterministic." },
               { id: "p2", type: "reasoning", text: "The test waits on a timer; replace it with a settle hook." },
-              { id: "p3", type: "agentMessage", text: "Done — the test now awaits the bridge's settle()." },
+              {
+                id: "p3",
+                type: "agentMessage",
+                text: "Done — the test now awaits the bridge's settle().",
+                filePath: "/repo/CodexMobile/Bridge.swift",
+              },
             ],
           },
         ],

@@ -25,6 +25,8 @@ export interface PhoneMessageRow {
   detail: string | null;
   streaming: boolean;
   failed: boolean;
+  /** The file this row touched, when opening it from the phone makes sense. */
+  path: string | null;
 }
 
 export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
@@ -46,6 +48,7 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
       detail: details.length ? details.join(" · ") : null,
       streaming: message.isStreaming,
       failed: typeof message.exitCode === "number" && message.exitCode !== 0,
+      path: message.filePath?.trim() || null,
     };
   });
 }

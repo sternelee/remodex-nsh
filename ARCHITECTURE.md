@@ -153,7 +153,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (326 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (331 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -175,6 +175,7 @@ and the access picker walks both the modern sandbox object and the legacy
 | initialize gate | `initialize`, `initialized` (compatibility gate for iOS < 2.0, `remodexRuntimeSettingsVersion: 2`) |
 | account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
 | collaboration modes | `collaborationMode/list` is probed once per connection (forceable) and cached; plan mode stays available when the runtime omits the endpoint but the Mac already stored a plan, so a stored plan is never silently dropped |
+| file preview | tapping a path in the timeline opens it (`workspace/readFile`); the second open sends `ifByteLength`/`ifMtimeMs`, so an unchanged file comes back as `notModified` instead of its body |
 | undo | `src/ui/phone-revert.ts` reads `workspace/revertPatchPreview` / `Apply` answers (blocked by staged files first, then unsupported changes, then conflicts), picks the newest captured diff for the turn out of `turn/diff/updated`, and refuses to offer the button when a task has no diff |
 | mentions | `src/ui/phone-mentions.ts` decodes `skills/list` (bucketed per cwd, flat `data[]`, or top-level `skills`, merged with the global list so an enabled duplicate wins) and `plugin/list` marketplaces, keeps only `installed` / `enabled` / `INSTALLED_BY_DEFAULT` plugins, resolves `@skill` / `@plugin` tokens against the task's cwd, and sends them as `{type:"skill"}` / `{type:"mention"}` turn input items |
 | models | `model/list` is fetched once per connection (forced on demand) and parsed from every field spelling the bridge has shipped; the composer offers only models this Mac lists, hides Fast for a model without the priority tier, and falls back to a model's own default when a stored effort is not supported |

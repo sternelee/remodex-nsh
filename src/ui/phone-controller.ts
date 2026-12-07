@@ -12,6 +12,7 @@ import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
+import { filePreviewFrom, type PhoneFilePreview } from "./phone-file-preview";
 import {
   revertPreviewFrom,
   revertResultFrom,
@@ -174,6 +175,15 @@ export interface PhoneUiController {
    * Preview and apply a reverse patch for a turn's diff. The bridge does the
    * git work; the phone only decides which diff and asks twice.
    */
+  /**
+   * Opens a file the turn touched. The second call for an unchanged file sends
+   * the memo and gets `notModified` back instead of the body again.
+   */
+  readWorkspaceFile(
+    path: string,
+    cwd: string,
+    memo?: { ifByteLength: number; ifMtimeMs?: number }
+  ): Promise<PhoneFilePreview | null>;
   revertPreview(cwd: string, forwardPatch: string): Promise<PhoneRevertPreview>;
   revertApply(cwd: string, forwardPatch: string): Promise<PhoneRevertResult>;
   /**
@@ -584,6 +594,20 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const decoded = decodePlugins(value);
       if (decoded === null) throw new Error("plugin/list response missing marketplaces");
       return mentionablePlugins(decoded);
+    },
+    readWorkspaceFile: async (path: string, cwd: string, memo) => {
+      const current = requireSession("Opening the file");
+      const params: Record<string, JsonValue> = { path, includeContent: true };
+      if (cwd) params.cwd = cwd;
+      if (memo) {
+        params.ifByteLength = memo.ifByteLength;
+        if (typeof memo.ifMtimeMs === "number") params.ifMtimeMs = memo.ifMtimeMs;
+      }
+      const value = (await current.rpc.request(
+        "workspace/readFile",
+        params as unknown as JsonValue
+      )) as JsonValue;
+      return filePreviewFrom(value, path);
     },
     revertPreview: async (cwd: string, forwardPatch: string) => {
       const current = requireSession("Checking the revert");
