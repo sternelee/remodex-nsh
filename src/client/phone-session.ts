@@ -11,7 +11,7 @@
 //   4. Application requests ride inside `encryptedEnvelope` frames.
 
 import { fromBase64, fromUtf8, randomId, toBase64 } from "../core/encoding";
-import type { JsonValue } from "../core/json";
+import type { JsonObject, JsonValue } from "../core/json";
 import { createRpcPeer, type RpcEnvelope, type RpcPeer, type RpcRequestId, buildResultEnvelope, buildErrorEnvelope } from "../codex/rpc";
 import type { RelayConnector, RelaySocketLike } from "../relay/client";
 import { RELAY_CLOSE_CODE, buildRelaySocketUrl, classifyRelayClose, shouldReconnectAfterClose } from "../relay/url";
@@ -86,7 +86,8 @@ export interface PhoneSession {
   initialize(): Promise<JsonValue>;
   listThreads(params?: JsonValue): Promise<JsonValue>;
   readThread(threadId: string): Promise<JsonValue>;
-  startTurn(threadId: string, text: string): Promise<JsonValue>;
+  /** `extra` rides on `turn/start` (model, effort, serviceTier, collaborationMode). */
+  startTurn(threadId: string, text: string, extra?: JsonObject): Promise<JsonValue>;
   interruptTurn(threadId: string, turnId?: string): Promise<JsonValue>;
   accountStatus(): Promise<JsonValue>;
   onNotification(handler: (envelope: RpcEnvelope) => void): void;
@@ -402,9 +403,13 @@ export function createPhoneSession(options: PhoneSessionOptions): PhoneSession {
       requireChannel("thread/read");
       return rpc.request("thread/read", { threadId });
     },
-    startTurn: async (threadId, text) => {
+    startTurn: async (threadId, text, extra) => {
       requireChannel("turn/start");
-      return rpc.request("turn/start", { threadId, input: [{ type: "text", text }] });
+      return rpc.request("turn/start", {
+        ...(extra ?? {}),
+        threadId,
+        input: [{ type: "text", text }],
+      });
     },
     interruptTurn: async (threadId, turnId) => {
       requireChannel("turn/interrupt");

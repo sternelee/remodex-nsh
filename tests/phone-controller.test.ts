@@ -123,3 +123,62 @@ test("disconnect clears the live session but keeps the remembered Mac", async ()
   controller.stop();
   bridge.stop();
 });
+
+test("fast mode and plan mode ride on turn/start the way the iPhone app sends them", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  // Warm the channel the same way the task list does, so `turn/start` is accepted.
+  const tasks = controller.listThreads();
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { data: [] } });
+  await tasks;
+
+  // Fast mode alone asks Codex for the priority tier; plan mode needs a model.
+  controller.setTurnOptions("thread_a", { serviceTier: "fast" });
+  expect(controller.turnOptions("thread_a").serviceTier).toBe("fast");
+  const planWithoutModel = controller.setTurnOptions("thread_a", { collaborationMode: "plan" });
+  expect(planWithoutModel.model).toBe("");
+
+  controller.setTurnOptions("thread_a", {
+    serviceTier: "fast",
+    collaborationMode: "plan",
+    model: "gpt-5.1-codex",
+    effort: "high",
+  });
+
+  const prompt = controller.sendPrompt("thread_a", "Plan the migration");
+  await waitFor(() => codex.lastRequest().method === "turn/start");
+  const turnRequest = codex.lastRequest();
+  const params = turnRequest.params as {
+    model?: string;
+    effort?: string;
+    serviceTier?: string;
+    collaborationMode?: { mode: string; settings: { model: string; reasoning_effort: string | null } };
+  };
+  expect(params.model).toBe("gpt-5.1-codex");
+  expect(params.effort).toBe("high");
+  expect(params.serviceTier).toBe("priority");
+  expect(params.collaborationMode?.mode).toBe("plan");
+  expect(params.collaborationMode?.settings.model).toBe("gpt-5.1-codex");
+  expect(params.collaborationMode?.settings.reasoning_effort).toBe("high");
+
+  codex.deliver({ jsonrpc: "2.0", id: turnRequest.id, result: { turn: { id: "turn_plan" } } });
+  expect(await prompt).toBe("turn_plan");
+
+  // Turning both off leaves no fields behind: a plain `turn/start`.
+  controller.setTurnOptions("thread_a", { serviceTier: "default", collaborationMode: "default" });
+  const beforePlain = codex.sent.length;
+  const plain = controller.sendPrompt("thread_a", "Just the diff, please");
+  await waitFor(() => codex.sent.length > beforePlain);
+  const plainRequest = codex.lastRequest();
+  expect(plainRequest.method).toBe("turn/start");
+  const plainParams = plainRequest.params as Record<string, unknown>;
+  expect(plainParams.serviceTier).toBe(undefined);
+  expect(plainParams.collaborationMode).toBe(undefined);
+  codex.deliver({ jsonrpc: "2.0", id: plainRequest.id, result: { turn: { id: "turn_plain" } } });
+  expect(await plain).toBe("turn_plain");
+
+  controller.stop();
+  bridge.stop();
+});

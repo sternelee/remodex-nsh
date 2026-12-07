@@ -105,6 +105,26 @@ test("phone tasks screen lists the preview tasks and its prompt box", async () =
   expect(app.texts()).toContain("Stop turn");
   expect(app.texts()).toContain("Steer turn");
   expect(app.texts()).toContain("Apply task settings");
+  // The composer's runtime switches mirror the iPhone app's composer.
+  expect(app.texts()).toContain("Fast mode");
+  expect(app.texts()).toContain("Plan mode");
+});
+
+test("plan mode asks for a model before it can be turned on", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Plan mode"));
+
+  await app.press("Plan mode");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Plan mode needs a model"))
+  );
+  expect(app.texts().some((text) => text.includes("Plan mode needs a model"))).toBe(true);
 });
 
 test("phone account screen shows the pairing identity", async () => {

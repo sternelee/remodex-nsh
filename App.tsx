@@ -1,5 +1,5 @@
 import { Clipboard, Picker, Scroll, Text, View, effect, mount, platform, signal } from "nsh";
-import { Button, DiffView, Editor, Select } from "nsh/base";
+import { Button, DiffView, Editor, Select, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
 import type { JsonValue } from "./src/core/json";
@@ -213,6 +213,9 @@ function App() {
   const phoneSteer = signal("");
   const phoneModel = signal("");
   const phoneEffort = signal("");
+  // Composer runtime choices the iPhone app exposes: Codex Fast mode and plan mode.
+  const phoneFastMode = signal(false);
+  const phonePlanMode = signal(false);
   const phoneGoal = signal("");
   const phonePrompt = signal("");
   const phoneImage = signal("");
@@ -646,6 +649,11 @@ function App() {
     busy.set(true);
     try {
       const model = await active.threadModel(thread.id);
+      const options = active.turnOptions(thread.id);
+      phoneFastMode.set(options.serviceTier === "fast");
+      phonePlanMode.set(options.collaborationMode === "plan");
+      if (options.model) phoneModel.set(options.model);
+      if (options.effort) phoneEffort.set(options.effort);
       phoneSelected.set({
         id: thread.id,
         title: thread.title?.trim() || thread.id,
@@ -671,6 +679,7 @@ function App() {
       phoneNotice.set("Type what Codex should do first.");
       return;
     }
+    rememberPhoneTurnOptions(selected.id);
     busy.set(true);
     try {
       const turnId = await active.sendPrompt(selected.id, text);
@@ -744,21 +753,60 @@ function App() {
     }
   }
 
+  /** Mirrors the composer toggles into the controller that builds `turn/start`. */
+  function rememberPhoneTurnOptions(threadId: string): void {
+    const active = phone();
+    if (!active) return;
+    // An empty model keeps whatever the task already had instead of clearing it.
+    const model = phoneModel().trim();
+    const effort = phoneEffort().trim();
+    const current = active.turnOptions(threadId);
+    const options = active.setTurnOptions(threadId, {
+      serviceTier: phoneFastMode() ? "fast" : "default",
+      collaborationMode: phonePlanMode() ? "plan" : "default",
+      model: model || current.model,
+      effort: effort || current.effort,
+    });
+    if (options.collaborationMode === "plan" && !options.model) {
+      phoneNotice.set("Plan mode needs a model — pick one for this task first.");
+    }
+  }
+
+  function togglePhoneFastMode(threadId: string): void {
+    phoneFastMode.set(!phoneFastMode());
+    rememberPhoneTurnOptions(threadId);
+    phoneNotice.set(phoneFastMode() ? "Fast mode on: this task asks Codex for priority." : "Fast mode off.");
+  }
+
+  function togglePhonePlanMode(threadId: string): void {
+    phonePlanMode.set(!phonePlanMode());
+    rememberPhoneTurnOptions(threadId);
+    const active = phone();
+    const ready = active ? active.turnOptions(threadId).model !== "" : false;
+    if (phonePlanMode() && !ready) {
+      phoneNotice.set("Plan mode needs a model — pick one for this task first.");
+      return;
+    }
+    phoneNotice.set(phonePlanMode() ? "Plan mode on: the next turn plans before it acts." : "Plan mode off.");
+  }
+
   async function applyPhoneThreadSettings(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
     if (!active || !selected) return;
     const model = phoneModel().trim();
     const effort = phoneEffort().trim();
-    if (!model && !effort) {
-      phoneNotice.set("Set a model or reasoning effort first.");
+    if (!model && !effort && !phoneFastMode()) {
+      phoneNotice.set("Set a model, reasoning effort or Fast mode first.");
       return;
     }
+    rememberPhoneTurnOptions(selected.id);
     busy.set(true);
     try {
       await active.updateThreadSettings(selected.id, {
         model: model || undefined,
         effort: effort || undefined,
+        serviceTier: phoneFastMode() ? "priority" : null,
       });
       phoneNotice.set("Task settings sent to the Mac.");
     } catch (error) {
@@ -802,6 +850,7 @@ function App() {
       phoneNotice.set("Image attachments must be pasted as data URLs.");
       return;
     }
+    rememberPhoneTurnOptions(selected.id);
     busy.set(true);
     try {
       await active.sendPromptWithImages(selected.id, phonePrompt().trim(), [
@@ -1162,6 +1211,16 @@ function App() {
   }
 
 
+  function phoneNoticeBanner(): JSX.Element | null {
+    const notice = phoneNotice();
+    if (!notice) return null;
+    return (
+      <View class="rounded-(--radius) border border-border bg-muted p-3">
+        <Text class="text-xs text-muted-foreground">{notice}</Text>
+      </View>
+    );
+  }
+
   function phoneProblemBanner(): JSX.Element | null {
     const problem = phoneLiveProblem();
     if (!problem) return null;
@@ -1262,6 +1321,7 @@ function App() {
             ) : null}
           </View>
         ))}
+        {phoneNoticeBanner()}
         {card("Completion alerts", "Hand this phone's APNs token to the Mac so finished turns can reach it.", (
           <View class="gap-2">
             <Editor
@@ -1305,6 +1365,7 @@ function App() {
       return (
         <View class="gap-4">
           {phoneProblemBanner()}
+          {phoneNoticeBanner()}
           {card("Tasks", `${phoneThreads().length} task${phoneThreads().length === 1 ? "" : "s"} on ${snapshot.displayName ?? "the Mac"}`, (
             <View class="gap-2">
               {phoneThreads().length === 0 ? (
@@ -1476,6 +1537,22 @@ function App() {
                       placeholder="goal for this task (objective the Mac agent keeps in view)"
                       onChange={(event: { value: string }) => phoneGoal.set(event.value)}
                     />
+                  </View>
+                  <View class="flex-row gap-2">
+                    <Toggle
+                      pressed={phoneFastMode()}
+                      onChange={() => togglePhoneFastMode(selected.id)}
+                      class="rounded-(--radius) border border-border px-2 py-1 aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                    >
+                      <Text class="text-xs">Fast mode</Text>
+                    </Toggle>
+                    <Toggle
+                      pressed={phonePlanMode()}
+                      onChange={() => togglePhonePlanMode(selected.id)}
+                      class="rounded-(--radius) border border-border px-2 py-1 aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                    >
+                      <Text class="text-xs">Plan mode</Text>
+                    </Toggle>
                   </View>
                   <View class="flex-row gap-2">
                     <ActionButton label="Apply task settings" onPress={() => void applyPhoneThreadSettings()} disabled={busy()} />

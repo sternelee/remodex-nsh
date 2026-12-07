@@ -30,6 +30,22 @@ export interface PhoneUiSnapshot {
   pairingPaste: string | null;
 }
 
+/**
+ * Per-task runtime choices the phone keeps for the next turn. They mirror the
+ * iPhone app's composer: `fast` becomes Codex's `priority` service tier, and
+ * plan mode is sent as `collaborationMode: { mode: "plan", settings }`.
+ */
+export interface PhoneTurnOptions {
+  serviceTier: "default" | "fast";
+  collaborationMode: "default" | "plan";
+  model: string;
+  effort: string;
+}
+
+export function defaultPhoneTurnOptions(): PhoneTurnOptions {
+  return { serviceTier: "default", collaborationMode: "default", model: "", effort: "" };
+}
+
 export interface PhoneConnectResult {
   ok: boolean;
   message: string;
@@ -50,7 +66,14 @@ export interface PhoneUiController {
   /** Model / effort / approval changes for one thread. */
   updateThreadSettings(
     threadId: string,
-    settings: { model?: string; effort?: string | null; approvalPolicy?: string; sandboxPolicy?: string }
+    settings: {
+      model?: string;
+      effort?: string | null;
+      approvalPolicy?: string;
+      sandboxPolicy?: string;
+      serviceTier?: string | null;
+      collaborationMode?: JsonValue;
+    }
   ): Promise<JsonValue>;
   /** Case-insensitive task search over a previously loaded list. */
   searchThreads(query: string, threads: ThreadSummary[]): ThreadSummary[];
@@ -64,6 +87,10 @@ export interface PhoneUiController {
     text: string,
     images: Array<{ mimeType: string; dataBase64: string; name?: string }>
   ): Promise<string | null>;
+  /** Fast/plan/model/effort the next `turn/start` from this phone carries. */
+  turnOptions(threadId: string): PhoneTurnOptions;
+  /** Merges a subset of the turn options and returns the whole set. */
+  setTurnOptions(threadId: string, patch: Partial<PhoneTurnOptions>): PhoneTurnOptions;
   /** Answers a `tool/requestUserInput` / `item/tool/requestUserInput` prompt. */
   answerUserInput(
     threadId: string,
@@ -133,6 +160,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let snapshot: PhoneUiSnapshot = emptySnapshot();
   const models = new Map<string, ThreadModel>();
   const queued = new Map<string, string[]>();
+  const turnOptionsByThread = new Map<string, PhoneTurnOptions>();
+  // Last model this phone saw for a task, so plan mode can inherit it.
+  const lastModelByThread = new Map<string, string>();
   const feed: Array<{ method: string; summary: string }> = [];
   const pendingHandlers: Array<() => void> = [];
   function getModel(threadId: string): ThreadModel {
@@ -142,6 +172,35 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     models.set(threadId, created);
     return created;
   }
+  function turnOptionsFor(threadId: string): PhoneTurnOptions {
+    return { ...(turnOptionsByThread.get(threadId) ?? defaultPhoneTurnOptions()) };
+  }
+
+  /**
+   * Builds the `turn/start` fields the original iPhone app sends: the legacy
+   * top-level `model`/`effort`, `serviceTier` only when Fast is on, and
+   * `collaborationMode` only in plan mode (with the model it plans for).
+   */
+  function turnStartExtra(threadId: string): JsonObject | undefined {
+    const options = turnOptionsFor(threadId);
+    const model = options.model.trim() || (lastModelByThread.get(threadId) ?? "");
+    if (model) lastModelByThread.set(threadId, model);
+    const effort = options.effort.trim();
+    const extra: JsonObject = {};
+    if (model) extra.model = model;
+    if (effort) extra.effort = effort;
+    if (options.serviceTier === "fast") extra.serviceTier = "priority";
+    if (options.collaborationMode === "plan") {
+      if (!model) {
+        throw new Error("Plan mode needs a model — pick one for this task first.");
+      }
+      const settings: JsonObject = { model };
+      settings.reasoning_effort = effort || null;
+      extra.collaborationMode = { mode: "plan", settings };
+    }
+    return Object.keys(extra).length ? extra : undefined;
+  }
+
   function noteNotification(method: string, params: JsonObject): void {
     const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
     if (threadId) {
@@ -181,7 +240,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     else queued.set(threadId, list);
     if (!next || !session) return;
     try {
-      await session.startTurn(threadId, next);
+      await session.startTurn(threadId, next, turnStartExtra(threadId));
     } catch (error) {
       const list2 = queued.get(threadId) ?? [];
       list2.unshift(next);
@@ -336,10 +395,18 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     updateThreadSettings: async (threadId, settings) => {
       const current = requireSession("Updating the task settings");
       const params: Record<string, JsonValue> = { threadId };
-      if (settings.model !== undefined) params.model = settings.model;
+      if (settings.model !== undefined) {
+        params.model = settings.model;
+        const trimmedModel = String(settings.model ?? "").trim();
+        if (trimmedModel) lastModelByThread.set(threadId, trimmedModel);
+      }
       if (settings.effort !== undefined) params.effort = settings.effort;
       if (settings.approvalPolicy !== undefined) params.approvalPolicy = settings.approvalPolicy;
       if (settings.sandboxPolicy !== undefined) params.sandboxPolicy = settings.sandboxPolicy;
+      if (settings.serviceTier !== undefined) params.serviceTier = settings.serviceTier;
+      if (settings.collaborationMode !== undefined) {
+        params.collaborationMode = settings.collaborationMode;
+      }
       return (await current.rpc.request("thread/settings/update", params)) as JsonValue;
     },
     searchThreads: (query, threads) => {
@@ -354,6 +421,16 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     },
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
+    turnOptions: (threadId) => turnOptionsFor(threadId),
+    setTurnOptions: (threadId, patch) => {
+      const next = { ...turnOptionsFor(threadId), ...patch };
+      if (next.collaborationMode === "plan" && !next.model.trim()) {
+        const remembered = lastModelByThread.get(threadId) ?? "";
+        if (remembered) next.model = remembered;
+      }
+      turnOptionsByThread.set(threadId, next);
+      return { ...next };
+    },
     sendPrompt: async (threadId, text) => {
       const current = requireSession("Sending");
       const model = models.get(threadId);
@@ -363,7 +440,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         queued.set(threadId, list);
         return null;
       }
-      const value = (await current.startTurn(threadId, text)) as JsonValue;
+      const value = (await current.startTurn(threadId, text, turnStartExtra(threadId))) as JsonValue;
       return readTurnId(value);
     },
     sendPromptWithImages: async (threadId, text, images) => {
@@ -380,6 +457,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       }
       if (!input.length) throw new Error("A prompt needs text or at least one image.");
       const result = await current.rpc.request("turn/start", {
+        ...(turnStartExtra(threadId) ?? {}),
         threadId,
         input,
       } as unknown as JsonValue);

@@ -137,12 +137,18 @@ code means "someone else owns this session". Send calls made while offline queue
   replaces the first (`4001`), a second phone replaces the first (`4003`).
 - `src/ui/phone-controller.ts` — the UI surface (connect, tasks, prompts, account, plus a generic
   `request(method, params)` used by the phone Tools tab for git, shell, voice, pets, OpenCode and
-  APNs registration) and `src/ui/live-phone.ts` the desktop wiring; App.tsx renders it behind the
+  APNs registration). It also owns the composer's runtime choices the iPhone app exposes:
+  `turnOptions` / `setTurnOptions` keep Fast mode (`serviceTier: "priority"`) and plan mode
+  (`collaborationMode: { mode: "plan", settings: { model, reasoning_effort } }`) per task, and
+  `turnStartExtra` folds them into `turn/start` next to the legacy top-level `model` / `effort`
+  only when they are on. Plan mode without a known model is refused with the app's wording
+  ("Plan mode needs a model") instead of sending a turn Codex would reject.
+  `src/ui/live-phone.ts` is the desktop wiring; App.tsx renders it behind the
   "This iPhone" switch. `createLivePhoneController()` returns `{controller, problem}`: when host
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (258 nsh tests, 28 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (267 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.

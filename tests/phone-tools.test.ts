@@ -156,7 +156,10 @@ async function waitFor(check: () => boolean, timeoutMs = 4_000): Promise<void> {
   }
 }
 
-test("the phone runs git and shell tools through the encrypted channel", async () => {
+// The terminal here is a stub on purpose: this suite proves the RPC plumbing
+// (start/write/status/stop and the streamed output notification), while a real
+// `/bin/sh` under a real PTY is covered end-to-end by tools/e2e-harness.mjs.
+test("the phone runs git tools and drives the shell API through the encrypted channel", async () => {
   const rig = await pairRig();
   const result = await rig.controller.connect(rig.pairingText);
   expect(result.ok).toBe(true);
@@ -175,6 +178,8 @@ test("the phone runs git and shell tools through the encrypted channel", async (
   expect(commit.hash).toBe("abc1234");
   expect(commit.summary).toBe("Ship tools from the phone");
 
+  // Stub spawn: the phone's bytes reach the session, and the session's output
+  // comes back as a notification. Real shell behavior lives in the e2e harness.
   const started = (await rig.controller.request("terminal/start", {})) as { running?: boolean };
   expect(started.running).toBe(true);
   await rig.controller.request("terminal/write", { data: "echo hi\n" });

@@ -11,7 +11,7 @@ import {
 import { createNativeHttpPost } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
-import { createPhoneController, createPhoneProfile } from "./phone-controller";
+import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
 
 export const PHONE_PREVIEW_NOTICE =
   "This build has no relay or Codex capabilities, so the phone view is a preview; pair it from a desktop build to control a Mac.";
@@ -131,6 +131,8 @@ export function previewPhoneController(): PhoneUiController {
     updateThreadSettings: async () => {
       throw new Error(PHONE_PREVIEW_NOTICE);
     },
+    turnOptions: () => defaultPhoneTurnOptions(),
+    setTurnOptions: () => defaultPhoneTurnOptions(),
     searchThreads: (query, threads) => {
       const needle = query.trim().toLowerCase();
       if (!needle) return threads;
