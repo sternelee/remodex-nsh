@@ -183,3 +183,95 @@ test("fast mode and plan mode ride on turn/start the way the iPhone app sends th
   controller.stop();
   bridge.stop();
 });
+
+test("the composer opens on the settings the Mac stored for that task", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const read = controller.threadModel("thread_a");
+  await waitFor(() => codex.sent.length > 0);
+  const readRequest = codex.lastRequest();
+  expect(readRequest.method).toBe("thread/read");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: readRequest.id,
+    result: {
+      thread: {
+        id: "thread_a",
+        title: "Ship the phone client",
+        runtimeSettings: {
+          model: "gpt-5.1-codex",
+          reasoningEffort: "high",
+          serviceTier: "priority",
+          collaborationMode: { mode: "plan" },
+        },
+      },
+      turns: [],
+    },
+  });
+  await read;
+
+  // priority on the wire is "Fast" in the composer, exactly like the iPhone app.
+  const options = controller.turnOptions("thread_a");
+  expect(options.model).toBe("gpt-5.1-codex");
+  expect(options.effort).toBe("high");
+  expect(options.serviceTier).toBe("fast");
+  expect(options.collaborationMode).toBe("plan");
+
+  // A desktop-side change lands as a notification; the switches follow it.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "remodex/runtimeSettings/updated",
+    params: {
+      threadId: "thread_a",
+      runtimeSettings: { model: "gpt-6", reasoningEffort: "low", serviceTier: "default" },
+    },
+  });
+  await waitFor(() => controller.turnOptions("thread_a").model === "gpt-6");
+  const updated = controller.turnOptions("thread_a");
+  expect(updated.effort).toBe("low");
+  expect(updated.serviceTier).toBe("default");
+  expect(updated.collaborationMode).toBe("default");
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("the model catalog comes from the Mac once and can be forced", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const first = controller.modelOptions();
+  await waitFor(() => codex.sent.length > 0);
+  const listRequest = codex.lastRequest();
+  expect(listRequest.method).toBe("model/list");
+  expect(listRequest.params).toEqual({ cursor: null, limit: 50, includeHidden: false });
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: listRequest.id,
+    result: {
+      items: [
+        { id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", isDefault: true, serviceTiers: ["fast"] },
+        { id: "gpt-5.1-codex", model: "gpt-5.1-codex", displayName: "GPT-5.1 Codex" },
+      ],
+    },
+  });
+  const models = await first;
+  expect(models.map((model) => model.id)).toEqual(["gpt-5.4", "gpt-5.1-codex"]);
+  expect(models[0]?.supportsFastMode).toBe(true);
+  expect(controller.turnOptions("thread_a").model).toBe("");
+
+  // The catalog changes with the account, not with each task, so it is cached…
+  const beforeCache = codex.sent.length;
+  expect((await controller.modelOptions()).length).toBe(2);
+  expect(codex.sent.length).toBe(beforeCache);
+  // …unless the caller asks for a refresh.
+  const forced = controller.modelOptions(true);
+  await waitFor(() => codex.sent.length > beforeCache);
+  const refresh = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: refresh.id, result: { data: [{ model: "gpt-6" }] } });
+  expect((await forced).map((model) => model.id)).toEqual(["gpt-6"]);
+
+  controller.stop();
+  bridge.stop();
+});

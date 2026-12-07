@@ -16,6 +16,13 @@ import {
   phoneTaskGroups,
 } from "./src/ui/phone-views";
 import type { PhoneMessageRow, PhonePlanRow } from "./src/ui/phone-views";
+import {
+  effortChoices,
+  fastModeAvailable,
+  pickModelSelection,
+  reconcileEffort,
+} from "./src/ui/phone-models";
+import type { PhoneModelOption } from "./src/ui/phone-models";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
 import {
@@ -59,6 +66,20 @@ const EFFORT_ITEMS = [
   { value: "medium", title: "medium" },
   { value: "high", title: "high" },
 ];
+
+/** Picker rows: the Mac's catalog when it has arrived, else the built-in list. */
+function modelPickerItems(models: PhoneModelOption[]): { value: string; title: string }[] {
+  if (!models.length) return MODEL_ITEMS;
+  return models.map((model) => ({
+    value: model.id,
+    title: model.displayName || model.model,
+  }));
+}
+
+function effortPickerItems(models: PhoneModelOption[], modelId: string): { value: string; title: string }[] {
+  if (!models.length) return EFFORT_ITEMS;
+  return effortChoices(models, modelId).map((effort) => ({ value: effort, title: effort }));
+}
 
 const PHONE_SCREENS: { id: Screen; label: string }[] = [
   { id: "bridge", label: "Pair" },
@@ -216,6 +237,9 @@ function App() {
   // Composer runtime choices the iPhone app exposes: Codex Fast mode and plan mode.
   const phoneFastMode = signal(false);
   const phonePlanMode = signal(false);
+  // The Mac's live `model/list`; empty until the first task opens, so the
+  // picker falls back to the built-in list until the catalog arrives.
+  const phoneModels = signal<PhoneModelOption[]>([]);
   const phoneGoal = signal("");
   const phonePrompt = signal("");
   const phoneImage = signal("");
@@ -643,17 +667,26 @@ function App() {
     phoneNotice.set("Disconnected from the Mac.");
   }
 
+  /** Mirrors the controller's stored options into the composer's controls. */
+  function syncPhoneTurnSignals(threadId: string): void {
+    const active = phone();
+    if (!active) return;
+    const options = active.turnOptions(threadId);
+    phoneFastMode.set(options.serviceTier === "fast");
+    phonePlanMode.set(options.collaborationMode === "plan");
+    if (options.model) phoneModel.set(options.model);
+    phoneEffort.set(options.effort);
+  }
+
   async function openPhoneThread(thread: { id: string; title?: string | null }): Promise<void> {
     const active = phone();
     if (!active) return;
     busy.set(true);
     try {
       const model = await active.threadModel(thread.id);
-      const options = active.turnOptions(thread.id);
-      phoneFastMode.set(options.serviceTier === "fast");
-      phonePlanMode.set(options.collaborationMode === "plan");
-      if (options.model) phoneModel.set(options.model);
-      if (options.effort) phoneEffort.set(options.effort);
+      syncPhoneTurnSignals(thread.id);
+      // The catalog decides which models, efforts and Fast tiers are on offer.
+      await loadPhoneModels(thread.id);
       phoneSelected.set({
         id: thread.id,
         title: thread.title?.trim() || thread.id,
@@ -769,6 +802,49 @@ function App() {
     });
     if (options.collaborationMode === "plan" && !options.model) {
       phoneNotice.set("Plan mode needs a model — pick one for this task first.");
+    }
+  }
+
+  /** Whether the current model can take the priority tier at all. */
+  function fastModeAllowed(threadId: string): boolean {
+    const models = phoneModels();
+    if (!models.length) return true;
+    const active = phone();
+    const model = (phoneModel() || active?.turnOptions(threadId).model || "").trim();
+    return model ? fastModeAvailable(models, model) : true;
+  }
+
+  /**
+   * Picking a model narrows what the composer can offer: a model without Fast
+   * clears the tier, and an effort it does not accept falls back to its default.
+   */
+  function selectPhoneModel(threadId: string, modelId: string): void {
+    const models = phoneModels();
+    phoneModel.set(modelId);
+    if (models.length) {
+      if (!fastModeAvailable(models, modelId)) phoneFastMode.set(false);
+      phoneEffort.set(reconcileEffort(models, modelId, phoneEffort()));
+    }
+    rememberPhoneTurnOptions(threadId);
+  }
+
+  /** Loads the Mac's model catalog once per task and reconciles the composer. */
+  async function loadPhoneModels(threadId: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      const models = await active.modelOptions();
+      phoneModels.set(models);
+      if (!models.length) return;
+      const remembered = active.turnOptions(threadId);
+      const chosen = pickModelSelection(models, remembered.model);
+      if (chosen && chosen !== remembered.model) phoneModel.set(chosen);
+      if (!fastModeAvailable(models, chosen)) phoneFastMode.set(false);
+      phoneEffort.set(reconcileEffort(models, chosen, remembered.effort));
+      rememberPhoneTurnOptions(threadId);
+    } catch (error) {
+      // The built-in list keeps the composer usable on a bridge without model/list.
+      phoneNotice.set(`Model list unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -923,6 +999,9 @@ function App() {
       active.onStateChange(() => {
         refreshPhone();
         refreshPhoneFeed();
+        // Fold in a settings change made on the Mac while this task is open.
+        const selected = phoneSelected();
+        if (selected) syncPhoneTurnSignals(selected.id);
       });
     })();
     return () => {
@@ -1527,13 +1606,13 @@ function App() {
                   </View>
                   <View class="flex-row gap-2">
                     <Select
-                      items={MODEL_ITEMS}
+                      items={modelPickerItems(phoneModels())}
                       value={phoneModel() || null}
                       placeholder="model"
-                      onChange={(event: { value: string | null }) => phoneModel.set(event.value ?? "")}
+                      onChange={(event: { value: string | null }) => selectPhoneModel(selected.id, event.value ?? "")}
                     />
                     <Select
-                      items={EFFORT_ITEMS}
+                      items={effortPickerItems(phoneModels(), phoneModel())}
                       value={phoneEffort() || null}
                       placeholder="effort"
                       onChange={(event: { value: string | null }) => phoneEffort.set(event.value ?? "")}
@@ -1551,6 +1630,7 @@ function App() {
                   <View class="flex-row gap-2">
                     <Toggle
                       pressed={phoneFastMode()}
+                      disabled={!fastModeAllowed(selected.id)}
                       onChange={() => togglePhoneFastMode(selected.id)}
                       class="rounded-(--radius) border border-border px-2 py-1 aria-pressed:bg-primary aria-pressed:text-primary-foreground"
                     >

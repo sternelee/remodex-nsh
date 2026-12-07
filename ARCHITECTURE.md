@@ -148,7 +148,7 @@ code means "someone else owns this session". Send calls made while offline queue
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (279 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (286 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -169,6 +169,7 @@ code means "someone else owns this session". Send calls made while offline queue
 | --- | --- |
 | initialize gate | `initialize`, `initialized` (compatibility gate for iOS < 2.0, `remodexRuntimeSettingsVersion: 2`) |
 | account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
+| models | `model/list` is fetched once per connection (forced on demand) and parsed from every field spelling the bridge has shipped; the composer offers only models this Mac lists, hides Fast for a model without the priority tier, and falls back to a model's own default when a stored effort is not supported |
 | runtime settings | `thread/settings/update` (forwarded, then committed to the store and mirrored as `remodex/runtimeSettings/updated`); every `thread/list` / `thread/read` / `thread/resume` response is walked once so each row carries `runtimeSettings` plus the legacy flat `model` / `reasoningEffort` / `serviceTier` (`priority` reported back as `fast`), exactly as the original bridge attaches it |
 | git | `status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `branchesWithStatus`, `checkout`, `createBranch`, `remoteUrl`, `log`, `stash`, `stashPop`, `resetToRemote`, `generateCommitMessage`, `generatePullRequestDraft`, `createPullRequest`, `runStackedAction` (+ `git/stackedAction/progress` notifications) |
 | worktrees | `createWorktree`, `createManagedWorktree`, `listManagedWorktrees`, `removeWorktree`, `removeWorktreeSafely` (managed root `${homeDir}/.remodex/worktrees`, branch deletion never drops unmerged commits) |

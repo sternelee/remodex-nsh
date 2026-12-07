@@ -102,6 +102,7 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    modelOptions: async () => [{ id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", description: "", isDefault: true, supportsFastMode: true, supportedEfforts: ["low", "medium", "high"], defaultEffort: "medium" }],
     threadModel: async (threadId) => {
       const model = createThreadModel(threadId);
       model.applyThreadRead({
@@ -137,6 +138,7 @@ export function previewPhoneController(): PhoneUiController {
     },
     turnOptions: () => defaultPhoneTurnOptions(),
     setTurnOptions: () => defaultPhoneTurnOptions(),
+    applyThreadRuntimeSettings: () => defaultPhoneTurnOptions(),
     searchThreads: (query, threads) => {
       const needle = query.trim().toLowerCase();
       if (!needle) return threads;

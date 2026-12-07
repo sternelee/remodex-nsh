@@ -12,7 +12,8 @@ import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
-import type { JsonObject } from "../core/json";
+import { normalizeModelList, type PhoneModelOption } from "./phone-models";
+import { asTrimmedString, isJsonObject, type JsonObject } from "../core/json";
 import {
   accountRows,
   normalizeThreadList,
@@ -91,6 +92,12 @@ export interface PhoneUiController {
   turnOptions(threadId: string): PhoneTurnOptions;
   /** Merges a subset of the turn options and returns the whole set. */
   setTurnOptions(threadId: string, patch: Partial<PhoneTurnOptions>): PhoneTurnOptions;
+  /**
+   * Applies the settings the bridge stores for a task (`runtimeSettings` on the
+   * thread row, or a `remodex/runtimeSettings/updated` notification) so the
+   * composer opens with what the Mac will actually use.
+   */
+  applyThreadRuntimeSettings(threadId: string, settings: JsonValue): PhoneTurnOptions;
   /** Answers a `tool/requestUserInput` / `item/tool/requestUserInput` prompt. */
   answerUserInput(
     threadId: string,
@@ -102,6 +109,8 @@ export interface PhoneUiController {
   resolveApproval(threadId: string, requestId: string, decision: "approve" | "deny"): Promise<void>;
   /** Server-initiated requests (approvals, prompts) still awaiting an answer. */
   pendingRequests(): Array<{ id: string; method: string; params: JsonValue }>;
+  /** The live `model/list` catalog, so the picker matches this Mac's runtime. */
+  modelOptions(force?: boolean): Promise<PhoneModelOption[]>;
   /** Any bridge method the phone acts on directly (goals, desktop handoff, git, pets). */
   request(method: string, params?: JsonValue): Promise<JsonValue>;
   /** Fires whenever a server request arrives or is answered, so the UI can re-render. */
@@ -113,6 +122,13 @@ export interface PhoneUiController {
   onStateChange(handler: (snapshot: PhoneUiSnapshot) => void): void;
   profileRecord(): PhoneProfile;
   stop(): void;
+}
+
+/** The stored settings on a `thread/read` reply, when the row carries them. */
+function threadRuntimeSettings(value: JsonValue): JsonValue | null {
+  if (!isJsonObject(value)) return null;
+  const thread = isJsonObject(value.thread) ? value.thread : value;
+  return isJsonObject(thread.runtimeSettings) ? thread.runtimeSettings : null;
 }
 
 export interface PhoneUiControllerOptions {
@@ -161,6 +177,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   const models = new Map<string, ThreadModel>();
   const queued = new Map<string, string[]>();
   const turnOptionsByThread = new Map<string, PhoneTurnOptions>();
+  // `model/list` runs once per connection; the catalog changes with the account,
+  // not with the task, and the picker can force a refresh.
+  let modelCatalog: PhoneModelOption[] = [];
   // Last model this phone saw for a task, so plan mode can inherit it.
   const lastModelByThread = new Map<string, string>();
   const feed: Array<{ method: string; summary: string }> = [];
@@ -201,11 +220,54 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     return Object.keys(extra).length ? extra : undefined;
   }
 
+  /**
+   * Folds the Mac's stored settings for a task into the composer's options:
+   * `runtimeSettings` on a thread row and the `remodex/runtimeSettings/updated`
+   * notification carry the same shape.
+   */
+  function applyRuntimeSettings(threadId: string, settings: JsonValue): PhoneTurnOptions {
+    const record = isJsonObject(settings) ? settings : null;
+    if (!record) return turnOptionsFor(threadId);
+    const nested = isJsonObject(record.collaborationMode)
+      && isJsonObject(record.collaborationMode.settings)
+      ? record.collaborationMode.settings
+      : null;
+    // The bridge reports `priority` as `fast` on rows but stores `priority`, so
+    // both spellings mean Fast here.
+    const model = asTrimmedString(record.model)
+      || (nested ? asTrimmedString(nested.model) : "")
+      || "";
+    const effort = asTrimmedString(record.effort)
+      || asTrimmedString(record.reasoningEffort)
+      || (nested ? asTrimmedString(nested.reasoning_effort) : "")
+      || "";
+    const tier = asTrimmedString(record.serviceTier) || asTrimmedString(record.tier);
+    const mode = isJsonObject(record.collaborationMode)
+      ? asTrimmedString(record.collaborationMode.mode)
+      : undefined;
+    const next: PhoneTurnOptions = {
+      ...turnOptionsFor(threadId),
+      serviceTier: tier === "priority" || tier === "fast" ? "fast" : "default",
+      collaborationMode: mode === "plan" ? "plan" : "default",
+    };
+    if (model) next.model = model;
+    if (effort) next.effort = effort;
+    if (model) lastModelByThread.set(threadId, model);
+    turnOptionsByThread.set(threadId, next);
+    return { ...next };
+  }
+
   function noteNotification(method: string, params: JsonObject): void {
     const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
     if (threadId) {
       const model = getModel(threadId);
       model.applyNotification(method, params);
+      if (method === "remodex/runtimeSettings/updated") {
+        // A desktop-side settings change lands mid-conversation; keep the
+        // composer's switches honest about what the next turn will send.
+        const stored = isJsonObject(params.runtimeSettings) ? params.runtimeSettings : null;
+        if (stored) applyRuntimeSettings(threadId, stored);
+      }
     }
     const summary =
       method === "turn/completed"
@@ -333,6 +395,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
           ? (envelope.params as JsonObject)
           : {};
       noteNotification(method, params);
+      // A desktop-side settings change has to reach the composer, not just the
+      // feed, so listeners get one publish per notification.
+      publish();
     });
     session.start();
     await session.ready();
@@ -367,6 +432,17 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       session = null;
       publish();
     },
+    modelOptions: async (force = false) => {
+      if (modelCatalog.length && !force) return [...modelCatalog];
+      const current = requireSession("Loading models");
+      const value = (await current.rpc.request("model/list", {
+        cursor: null,
+        limit: 50,
+        includeHidden: false,
+      } as unknown as JsonValue)) as JsonValue;
+      modelCatalog = normalizeModelList(value);
+      return [...modelCatalog];
+    },
     listThreads: async () => {
       const current = requireSession("Loading tasks");
       const value = (await current.listThreads({ limit: 50 })) as JsonValue;
@@ -382,6 +458,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const value = (await current.readThread(threadId)) as JsonValue;
       const model = getModel(threadId);
       model.applyThreadRead(value);
+      // The row carries what the Mac will actually use on the next turn, so the
+      // composer opens on those values instead of the previous switch state.
+      const stored = threadRuntimeSettings(value);
+      if (stored) applyRuntimeSettings(threadId, stored);
       return model;
     },
     steerTurn: async (threadId, text, turnId) => {
@@ -431,6 +511,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       turnOptionsByThread.set(threadId, next);
       return { ...next };
     },
+    applyThreadRuntimeSettings: (threadId, settings) => applyRuntimeSettings(threadId, settings),
     sendPrompt: async (threadId, text) => {
       const current = requireSession("Sending");
       const model = models.get(threadId);
