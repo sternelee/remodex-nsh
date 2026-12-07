@@ -95,7 +95,7 @@ Everything the original bridge exposes is either implemented here or listed belo
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
 | nsh test suite | `nsh test` | 279 passed / 0 failed, 31 files (repeated clean runs) |
-| nsh bundle | `nsh build` | 440 KB JS + 1.2 MB bytecode |
+| nsh bundle | `nsh build` | 465 KB JS + 1.2 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Byte-level interop with the shipping bridge | `node --experimental-strip-types tools/interop-harness.mjs` | passed |
