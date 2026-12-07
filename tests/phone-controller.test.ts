@@ -980,6 +980,23 @@ test("goals read, set and clear through the bridge and mirror notifications", as
   codex.deliver({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "method not found" } });
   expect(await unsupported).toBe(null);
 
+  // Account events keep the snapshot honest: a failure is surfaced, a success
+  // clears it, and both bump the revision the screen watches.
+  const revisionBefore = controller.accountRevision();
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "account/login/completed",
+    params: { success: false, error: "ChatGPT sign-in did not complete." },
+  });
+  await waitFor(() => controller.lastAccountAlerts().length === 1);
+  expect(controller.lastAccountAlerts()[0]).toBe("ChatGPT sign-in did not complete.");
+  expect(controller.accountRevision()).toBe(revisionBefore + 1);
+  codex.deliver({ jsonrpc: "2.0", method: "account/login/completed", params: { success: true } });
+  await waitFor(() => controller.lastAccountAlerts().length === 0);
+  expect(controller.accountRevision()).toBe(revisionBefore + 2);
+  codex.deliver({ jsonrpc: "2.0", method: "account/updated", params: { planType: "pro" } });
+  await waitFor(() => controller.accountRevision() === revisionBefore + 3);
+
   controller.stop();
   bridge.stop();
 });

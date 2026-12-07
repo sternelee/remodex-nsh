@@ -257,6 +257,12 @@ export interface PhoneUiController {
   queuedPrompts(threadId: string): string[];
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
   accountLines(): Promise<Array<{ label: string; value: string }>>;
+  /** Sign-in problems reported by `account/login/completed`, newest first. */
+  lastAccountAlerts(): string[];
+  /** Bumped whenever the Mac reports an account change worth re-reading. */
+  accountRevision(): number;
+  /** A thread the runtime replaced (`thread/replaced`), once, so the screen re-reads it. */
+  takeReplacedThread(): string | null;
   /**
    * Requests `account/rateLimits/read` and, if the runtime rejects the params
    * shape, retries with `{}` the way the original app does.
@@ -342,6 +348,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let modelCatalog: PhoneModelOption[] = [];
   /** `null` until `collaborationMode/list` has answered once. */
   let planSupport: boolean | null = null;
+  const accountAlerts: string[] = [];
+  const replacedThreads = new Set<string>();
+  let accountVersion = 0;
   // Last model this phone saw for a task, so plan mode can inherit it.
   const lastModelByThread = new Map<string, string>();
   const feed: Array<{ method: string; summary: string }> = [];
@@ -447,6 +456,20 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     } else if (threadId && method === "thread/unarchived") {
       hiddenThreadIds.delete(threadId);
     }
+    if (method === "account/login/completed") {
+      // A failed sign-in is the one account event worth interrupting for; a
+      // success only needs a re-read, which the revision counter triggers.
+      const success = params.success === true;
+      if (!success) {
+        const message = asTrimmedString(params.error) || asTrimmedString(params.message) || "ChatGPT sign-in did not complete.";
+        accountAlerts.unshift(message);
+        if (accountAlerts.length > 5) accountAlerts.pop();
+      } else {
+        accountAlerts.length = 0;
+      }
+      accountVersion += 1;
+    }
+    if (method === "account/updated") accountVersion += 1;
     if (method === "account/rateLimits/updated") {
       const buckets = rateLimitBucketsFromMessage(params);
       if (buckets.length > 0) rateLimits = mergeRateLimitBuckets(rateLimits, buckets);
@@ -466,6 +489,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         // composer's switches honest about what the next turn will send.
         const stored = isJsonObject(params.runtimeSettings) ? params.runtimeSettings : null;
         if (stored) applyRuntimeSettings(threadId, stored);
+      }
+      if (model.takeReplaced()) {
+        // The runtime re-keyed this thread, so the rows this phone holds describe
+        // a thread that no longer exists; the open screen re-reads instead.
+        replacedThreads.add(threadId);
       }
     }
     const summary =
@@ -489,7 +517,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
                         ? (typeof params.data === "string" ? params.data.trimEnd() : "")
                         : method === "account/rateLimits/updated"
                           ? "Usage limits updated"
-                          : method === "thread/goal/updated"
+                          : method === "account/login/completed"
+                            ? (params.success === true ? "Signed in on the Mac" : "Sign-in failed on the Mac")
+                            : method === "account/updated"
+                              ? "Account updated on the Mac"
+                              : method === "thread/goal/updated"
                             ? "Task goal updated"
                             : method === "thread/goal/cleared"
                               ? "Task goal cleared"
@@ -1151,6 +1183,13 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     accountLines: async () => {
       const current = requireSession("Reading the account");
       return accountRows((await current.accountStatus()) as JsonValue);
+    },
+    lastAccountAlerts: () => [...accountAlerts],
+    accountRevision: () => accountVersion,
+    takeReplacedThread: () => {
+      const [first] = replacedThreads;
+      if (first) replacedThreads.delete(first);
+      return first ?? null;
     },
     onStateChange: (handler) => {
       handlers.push(handler);

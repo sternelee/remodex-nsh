@@ -250,6 +250,9 @@ export function previewPhoneController(): PhoneUiController {
       updatedAt: 0,
     }),
     clearThreadGoal: async () => true,
+    lastAccountAlerts: () => [],
+    accountRevision: () => 0,
+    takeReplacedThread: () => null,
     accountLines: async () => [
       { label: "ChatGPT", value: linked ? "Signed in" : "Not signed in" },
       { label: "Transport", value: "preview" },

@@ -175,3 +175,12 @@ test("status spellings normalize the way the original client does", () => {
   model.applyNotification("thread/status/changed", { threadId: "t1", event: { status: { statusType: "Not-Loaded" } } });
   expect(model.isRunning()).toBe(false);
 });
+
+test("thread/replaced asks the screen to re-read a re-keyed thread once", () => {
+  const model = createThreadModel("t1");
+  expect(model.takeReplaced()).toBe(false);
+  expect(model.applyNotification("thread/replaced", { threadId: "t1" })).toBe(true);
+  expect(model.takeReplaced()).toBe(true);
+  // A second read must not fire again from the same notification.
+  expect(model.takeReplaced()).toBe(false);
+});

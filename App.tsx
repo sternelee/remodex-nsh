@@ -325,6 +325,8 @@ function App() {
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
   const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
   const phoneAccountRows = signal<DetailRow[]>([]);
+  const phoneAccountAlert = signal("");
+  let accountRevisionSeen = 0;
   const phoneUsageRows = signal<DetailRow[]>([]);
   const phoneNotice = signal<string | null>(null);
   const phoneAnswer = signal("");
@@ -621,6 +623,7 @@ function App() {
     if (!active || active.snapshot().state !== "encrypted") return;
     try {
       const rows = await active.accountLines();
+      phoneAccountAlert.set(active.lastAccountAlerts()[0] ?? "");
       phoneAccountRows.set(rows.map((row) => ({ label: row.label, value: row.value, mono: false, tone: "neutral" as const })));
     } catch {
       phoneAccountRows.set(accountRows(null).map((row) => ({ ...row, mono: false, tone: "neutral" as const })));
@@ -1543,9 +1546,19 @@ function App() {
       active.onStateChange(() => {
         refreshPhone();
         refreshPhoneFeed();
+        // A login that finished on the Mac re-reads the safe snapshot here.
+        if (active.accountRevision() !== accountRevisionSeen) {
+          accountRevisionSeen = active.accountRevision();
+          void refreshPhoneAccount();
+        }
         // Fold in a settings change made on the Mac while this task is open.
         const selected = phoneSelected();
         if (selected) syncPhoneTurnSignals(selected.id);
+        // A replaced thread's cached rows describe the old one, so re-read it.
+        const replacedId = active.takeReplacedThread();
+        if (replacedId && replacedId === phoneSelected()?.id) {
+          void openPhoneThread({ id: replacedId, title: phoneSelected()?.title ?? replacedId });
+        }
       });
     })();
     return () => {
@@ -2427,7 +2440,12 @@ function App() {
           ))}
 
           {card("ChatGPT account", "Read through the Mac bridge, never on the phone.", (
-            <DetailList rows={phoneAccountRows()} />
+            <View class="gap-2">
+              <DetailList rows={phoneAccountRows()} />
+              {phoneAccountAlert() ? (
+                <Text class="text-[11px] text-destructive">{phoneAccountAlert()}</Text>
+              ) : null}
+            </View>
           ))}
 
           {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (

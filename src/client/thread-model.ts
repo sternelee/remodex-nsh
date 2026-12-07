@@ -240,6 +240,8 @@ export interface ThreadModel {
   isStreaming(): boolean;
   /** Whether the Mac last reported this thread as running (`thread/status/changed`). */
   isRunning(): boolean;
+  /** True once while a `thread/replaced` notification asks for a history re-read. */
+  takeReplaced(): boolean;
   usage(): ThreadUsage | null;
   diffs(): ThreadDiff[];
   applyThreadRead(value: JsonValue): void;
@@ -262,6 +264,7 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
   // `thread/status/changed` can arrive without a `turn/started` for this phone
   // (a desktop-started run), so the model remembers the server's last words.
   let statusRunning = false;
+  let replaced = false;
 
   function upsert(next: ThreadMessage, streamingFlag = false): void {
     const index = messages.findIndex((message) => message.id === next.id);
@@ -340,6 +343,11 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
     },
     isRunning() {
       return streaming.size > 0 || statusRunning;
+    },
+    takeReplaced() {
+      const seen = replaced;
+      replaced = false;
+      return seen;
     },
     usage() {
       return usage;
@@ -518,6 +526,14 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
             return true;
           }
           return false;
+        }
+        case "thread/replaced": {
+          // The runtime swapped the canonical thread (a fork was promoted, or a
+          // resume re-keyed it): drop cached terminal state and ask the screen to
+          // re-read history, exactly as the original does.
+          statusRunning = false;
+          replaced = true;
+          return true;
         }
         case "thread/name/updated": {
           const title = asTrimmedString(params.title);
