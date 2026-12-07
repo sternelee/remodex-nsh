@@ -45,6 +45,14 @@ import {
 } from "./phone-models";
 import { decodeFileMatches, rankFileMatches, type PhoneFileMatch } from "./phone-files";
 import {
+  GUARDIAN_RETRY_EXPIRED_REASON,
+  GUARDIAN_RETRY_UNREACHABLE_REASON,
+  GuardianRetryTokens,
+  guardianRetryParams,
+  guardianReviewFrom,
+  type GuardianReview,
+} from "./phone-guardian";
+import {
   GOAL_EPHEMERAL_MESSAGE,
   GOAL_UNSUPPORTED_MESSAGE,
   goalErrorMessage,
@@ -278,6 +286,13 @@ export interface PhoneUiController {
   setThreadGoal(threadId: string, update: PhoneGoalUpdate): Promise<PhoneThreadGoal>;
   /** `thread/goal/clear`; true when the server actually deleted a goal. */
   clearThreadGoal(threadId: string): Promise<boolean>;
+  /**
+   * `thread/approveGuardianDeniedAction` with the one-shot event this session
+   * holds. Throws with the reason when the retry is no longer available.
+   */
+  approveGuardianRetry(threadId: string, reviewId: string): Promise<void>;
+  /** The review row the phone holds for a task, if the Mac reported one. */
+  guardianReview(threadId: string, reviewId: string): GuardianReview | null;
   onStateChange(handler: (snapshot: PhoneUiSnapshot) => void): void;
   profileRecord(): PhoneProfile;
   stop(): void;
@@ -350,6 +365,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let planSupport: boolean | null = null;
   const accountAlerts: string[] = [];
   const replacedThreads = new Set<string>();
+  // Retry tokens live only as long as this session does; a reconnect invalidates
+  // every one of them, which is why they are never persisted.
+  const guardianTokens = new GuardianRetryTokens();
   let accountVersion = 0;
   // Last model this phone saw for a task, so plan mode can inherit it.
   const lastModelByThread = new Map<string, string>();
@@ -481,6 +499,14 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       if (goal) goalsByThread.set(goal.threadId, goal);
       else goalsByThread.delete(threadId);
     }
+    if (method === "item/autoApprovalReview") {
+      // A live review earns a one-shot retry token; a replay of an old one does
+      // not, so a reconnected phone never offers an approval it cannot send.
+      const review = guardianReviewFrom(params);
+      if (review && review.status === "denied") {
+        guardianTokens.store(review, params.remodexReplayedEvent === true);
+      }
+    }
     if (threadId) {
       const model = getModel(threadId);
       model.applyNotification(method, params);
@@ -525,7 +551,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
                             ? "Task goal updated"
                             : method === "thread/goal/cleared"
                               ? "Task goal cleared"
-                              : method;
+                              : method === "item/autoApprovalReview"
+                                ? "Approval reviewed"
+                                : method;
     feed.unshift({ method, summary });
     if (feed.length > 50) feed.pop();
     if ((method === "turn/completed" || method === "turn/failed") && threadId) {
@@ -1190,6 +1218,33 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const [first] = replacedThreads;
       if (first) replacedThreads.delete(first);
       return first ?? null;
+    },
+    guardianReview: (threadId: string, reviewId: string) => getModel(threadId).guardianReview(reviewId),
+    approveGuardianRetry: async (threadId: string, reviewId: string) => {
+      const current = requireSession("Approving the retry");
+      const model = getModel(threadId);
+      const review = model.guardianReview(reviewId);
+      if (!review) throw new Error("This denied action is no longer available for approval.");
+      if (review.retryApproved) throw new Error("This denied action is already being approved.");
+      if (review.retryUnavailableReason) throw new Error(review.retryUnavailableReason);
+      // One-shot: a token can only be spent once, and only while this session is
+      // the one that saw the review. There is no dedupe on the server.
+      const token = guardianTokens.take(threadId, reviewId);
+      if (!token) throw new Error(GUARDIAN_RETRY_EXPIRED_REASON);
+      const event = token.event;
+      try {
+        await current.rpc.request("thread/approveGuardianDeniedAction", guardianRetryParams(threadId, event) as unknown as JsonValue);
+      } catch (error) {
+        // Fail closed: the runtime may have applied an approval whose reply we
+        // never saw, so the row must not claim the retry is still available.
+        model.markGuardianRetryApproved(reviewId);
+        publish();
+        const message = error instanceof Error ? error.message : String(error);
+        const mapped = goalErrorMessage(message, isJsonObject(error) && typeof error.code === "number" ? error.code : null);
+        throw new Error(mapped === message ? GUARDIAN_RETRY_UNREACHABLE_REASON : mapped);
+      }
+      model.markGuardianRetryApproved(reviewId);
+      publish();
     },
     onStateChange: (handler) => {
       handlers.push(handler);

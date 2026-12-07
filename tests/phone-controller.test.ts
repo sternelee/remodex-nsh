@@ -1000,3 +1000,73 @@ test("goals read, set and clear through the bridge and mirror notifications", as
   controller.stop();
   bridge.stop();
 });
+
+test("a denied auto-approval review can be retried exactly once", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const reviewParams = (status: string) => ({
+    threadId: "thread_a",
+    reviewId: "rev_1",
+    turnId: "turn_a",
+    review: { status, riskLevel: "high", rationale: "removes the build output" },
+    action: { type: "command", source: "shell", command: "rm -rf build", cwd: "/repo" },
+    startedAtMs: 1_000,
+    remodexGuardianRetrySupported: true,
+  });
+
+  // The Mac denies an automatically reviewed action; the phone keeps the token.
+  codex.deliver({ jsonrpc: "2.0", method: "item/autoApprovalReview", params: reviewParams("denied") });
+  await waitFor(() => controller.guardianReview("thread_a", "rev_1")?.status === "denied");
+  const review = controller.guardianReview("thread_a", "rev_1");
+  expect(review?.retryUnavailableReason).toBe(null);
+  expect(review?.actionSummary).toBe("rm -rf build");
+
+  // Approving sends the one-shot event the runtime accepted.
+  let before = codex.sent.length;
+  const approving = controller.approveGuardianRetry("thread_a", "rev_1");
+  await waitFor(() => codex.sent.length > before);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("thread/approveGuardianDeniedAction");
+  const params = request.params as Record<string, unknown>;
+  expect(params.threadId).toBe("thread_a");
+  const event = params.event as Record<string, unknown>;
+  expect(event.status).toBe("denied");
+  expect(event.turn_id).toBe("turn_a");
+  expect(event.action).toEqual({ type: "command", source: "shell", command: "rm -rf build", cwd: "/repo" });
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { approved: true } });
+  await approving;
+  expect(controller.guardianReview("thread_a", "rev_1")?.retryApproved).toBe(true);
+
+  // The token is spent: a second tap cannot send anything.
+  before = codex.sent.length;
+  await expect(controller.approveGuardianRetry("thread_a", "rev_1")).rejects.toThrow(
+    "This denied action is already being approved."
+  );
+  expect(codex.sent.length).toBe(before);
+
+  // A replayed review earns no token, so the row says retry is gone.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "item/autoApprovalReview",
+    params: { ...reviewParams("denied"), reviewId: "rev_2", remodexReplayedEvent: true },
+  });
+  await waitFor(() => controller.guardianReview("thread_a", "rev_2")?.status === "denied");
+  await expect(controller.approveGuardianRetry("thread_a", "rev_2")).rejects.toThrow(
+    "This retry is no longer available. Wait for Codex to request the action again."
+  );
+
+  // A review the Mac says cannot be retried never offers the button.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "item/autoApprovalReview",
+    params: { ...reviewParams("denied"), reviewId: "rev_3", remodexDesktopIpcMirror: true },
+  });
+  await waitFor(() => controller.guardianReview("thread_a", "rev_3")?.status === "denied");
+  await expect(controller.approveGuardianRetry("thread_a", "rev_3")).rejects.toThrow(
+    "Approve this retry in Codex Desktop."
+  );
+
+  controller.stop();
+  bridge.stop();
+});

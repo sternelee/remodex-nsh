@@ -4,6 +4,11 @@
 import type { ThreadMessage, ThreadModel } from "../client/thread-model";
 import { messagePreview } from "../client/thread-model";
 import type { ThreadSummary } from "./state";
+import {
+  guardianStatusIsTerminal,
+  guardianStatusTitle,
+  type GuardianReview,
+} from "./phone-guardian";
 import { threadProjectGroupKey, threadProjectGroupPath } from "./state";
 
 const KIND_LABELS: Record<string, string> = {
@@ -27,6 +32,32 @@ export interface PhoneMessageRow {
   failed: boolean;
   /** The file this row touched, when opening it from the phone makes sense. */
   path: string | null;
+  /** The automatic approval review this row reports, when it is one. */
+  review: GuardianReview | null;
+}
+
+/** The sentence a review row shows under its title. */
+export function guardianRowDetail(review: GuardianReview): string {
+  const parts: string[] = [];
+  if (review.actionSummary) parts.push(review.actionSummary);
+  if (review.rationale) parts.push(review.rationale);
+  return parts.join(" · ");
+}
+
+/** Whether the row may offer the one-shot retry approval. */
+export function guardianRowCanRetry(review: GuardianReview): boolean {
+  return (
+    review.status === "denied" &&
+    !review.retryApproved &&
+    !review.retryUnavailableReason
+  );
+}
+
+/** The line under a settled review: why retry is gone, or that it was sent. */
+export function guardianRowNote(review: GuardianReview): string | null {
+  if (review.status !== "denied") return guardianStatusIsTerminal(review.status) ? null : null;
+  if (review.retryApproved) return "Retry approval sent.";
+  return review.retryUnavailableReason;
 }
 
 export const OUTPUT_TAIL_LINES = 4;
@@ -60,12 +91,13 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
     if (output) details.push(output);
     return {
       id: message.id,
-      label,
+      label: message.review ? guardianStatusTitle(message.review.status).toUpperCase() : label,
       text: message.text || (details.length ? "" : "…"),
       detail: details.length ? details.join(" · ") : null,
       streaming: message.isStreaming,
       failed: typeof message.exitCode === "number" && message.exitCode !== 0,
       path: message.filePath?.trim() || null,
+      review: message.review ?? null,
     };
   });
 }

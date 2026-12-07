@@ -7,6 +7,7 @@
 
 import type { JsonObject, JsonValue } from "../core/json";
 import { asArray, asObject, asTrimmedString } from "../core/json";
+import { guardianReviewFrom, guardianStatusIsTerminal, type GuardianReview } from "../ui/phone-guardian";
 
 /** `asArray` yields `[]` for non-arrays, so `??` chains never fall through. */
 function firstNonEmptyArray(...candidates: unknown[]): JsonValue[] {
@@ -27,7 +28,6 @@ export type MessageKind =
   | "userInputPrompt"
   | "autoApprovalReview"
   | "subagentAction";
-
 export interface PlanStep {
   step: string;
   status: "pending" | "in_progress" | "completed" | string;
@@ -53,6 +53,8 @@ export interface ThreadMessage {
   subagentName?: string | null;
   /** Output kept apart from the row's `text` (command output, tool activity). */
   detail?: string | null;
+  /** The auto-approval review a row renders, when this row is one. */
+  review?: GuardianReview | null;
 }
 
 export interface ThreadUsage {
@@ -242,6 +244,10 @@ export interface ThreadModel {
   isRunning(): boolean;
   /** True once while a `thread/replaced` notification asks for a history re-read. */
   takeReplaced(): boolean;
+  /** The auto-approval review with this id, live or already settled. */
+  guardianReview(reviewId: string): GuardianReview | null;
+  /** Records a retry the server accepted, so the row stops offering it. */
+  markGuardianRetryApproved(reviewId: string): boolean;
   usage(): ThreadUsage | null;
   diffs(): ThreadDiff[];
   applyThreadRead(value: JsonValue): void;
@@ -348,6 +354,17 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
       const seen = replaced;
       replaced = false;
       return seen;
+    },
+    guardianReview(reviewId) {
+      return messages.find((message) => message.id === `auto-approval-review:${reviewId}`)?.review ?? null;
+    },
+    markGuardianRetryApproved(reviewId) {
+      const index = messages.findIndex((message) => message.id === `auto-approval-review:${reviewId}`);
+      if (index < 0) return false;
+      const message = messages[index]!;
+      if (!message.review) return false;
+      messages[index] = { ...message, review: { ...message.review, retryApproved: true } };
+      return true;
     },
     usage() {
       return usage;
@@ -526,6 +543,31 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
             return true;
           }
           return false;
+        }
+        case "item/autoApprovalReview": {
+          // A terminal review is never reopened by a late non-terminal update: the
+          // retry decision has already been made and the token is gone.
+          const review = guardianReviewFrom(params);
+          if (!review || review.threadId !== threadId) return false;
+          const previous = messages.find((message) => message.id === `auto-approval-review:${review.reviewId}`);
+          if (previous?.review && guardianStatusIsTerminal(previous.review.status) && !guardianStatusIsTerminal(review.status)) {
+            return false;
+          }
+          const settled = previous?.review ?? null;
+          upsert({
+            id: `auto-approval-review:${review.reviewId}`,
+            threadId,
+            role: "system",
+            kind: "autoApprovalReview",
+            text: review.actionSummary,
+            createdAt: review.startedAtMs || now(),
+            turnId: review.turnId,
+            itemId: review.targetItemId,
+            isStreaming: !guardianStatusIsTerminal(review.status),
+            orderIndex: 0,
+            review: settled?.retryApproved ? { ...review, retryApproved: true } : review,
+          });
+          return true;
         }
         case "thread/replaced": {
           // The runtime swapped the canonical thread (a fork was promoted, or a

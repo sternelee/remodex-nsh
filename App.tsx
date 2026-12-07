@@ -9,6 +9,9 @@ import type { BridgeController, BridgeControllerSettings } from "./src/ui/contro
 import { createLiveController } from "./src/ui/live";
 import { PHONE_PREVIEW_NOTICE, createLivePhoneController, previewPhoneController } from "./src/ui/live-phone";
 import {
+  guardianRowCanRetry,
+  guardianRowDetail,
+  guardianRowNote,
   phoneMessageRows,
   phonePlanRows,
   phoneSettingLabels,
@@ -1377,6 +1380,23 @@ function App() {
   }
 
   /** Asks the bridge whether the task's last diff can be undone, then does it. */
+  /** The one-shot retry approval the Mac offered for a denied review. */
+  async function approvePhoneRetry(reviewId: string): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected || !reviewId) return;
+    busy.set(true);
+    phoneNotice.set(null);
+    try {
+      await active.approveGuardianRetry(selected.id, reviewId);
+      phoneNotice.set("Retry approval sent. Check Codex before trying again.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   async function revertPhoneChanges(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -2108,6 +2128,21 @@ function App() {
                         <Text class={row.failed ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
                           {row.detail}
                         </Text>
+                      ) : null}
+                      {row.review ? (
+                        <View class="gap-1">
+                          <Text class="text-[10px] text-muted-foreground">{guardianRowDetail(row.review)}</Text>
+                          {guardianRowCanRetry(row.review) ? (
+                            <ActionButton
+                              label="Approve retry"
+                              onPress={() => void approvePhoneRetry(row.review?.reviewId ?? "")}
+                              disabled={busy()}
+                            />
+                          ) : null}
+                          {guardianRowNote(row.review) ? (
+                            <Text class="text-[10px] text-muted-foreground">{guardianRowNote(row.review) ?? ""}</Text>
+                          ) : null}
+                        </View>
                       ) : null}
                       {row.path ? (
                         <ActionButton

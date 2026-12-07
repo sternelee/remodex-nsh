@@ -250,6 +250,8 @@ export function previewPhoneController(): PhoneUiController {
       updatedAt: 0,
     }),
     clearThreadGoal: async () => true,
+    approveGuardianRetry: async () => undefined,
+    guardianReview: () => null,
     lastAccountAlerts: () => [],
     accountRevision: () => 0,
     takeReplacedThread: () => null,

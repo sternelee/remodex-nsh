@@ -184,3 +184,40 @@ test("thread/replaced asks the screen to re-read a re-keyed thread once", () => 
   // A second read must not fire again from the same notification.
   expect(model.takeReplaced()).toBe(false);
 });
+
+test("auto approval reviews become their own settled row", () => {
+  const model = createThreadModel("t1", () => 500);
+  const params = (status: string, extra: Record<string, unknown> = {}) => ({
+    threadId: "t1",
+    reviewId: "rev1",
+    turnId: "turn1",
+    review: { status, riskLevel: "high", rationale: "deletes data" },
+    action: { type: "command", source: "shell", command: "rm -rf build", cwd: "/repo" },
+    startedAtMs: 400,
+    ...extra,
+  });
+
+  // A live review streams until it settles.
+  expect(model.applyNotification("item/autoApprovalReview", params("inProgress") as never)).toBe(true);
+  expect(model.messages().length).toBe(1);
+  expect(model.messages()[0]?.review?.status).toBe("inProgress");
+  expect(model.messages()[0]?.isStreaming).toBe(true);
+  expect(model.messages()[0]?.text).toBe("rm -rf build");
+
+  expect(model.applyNotification("item/autoApprovalReview", params("denied", { completedAtMs: 460 }) as never)).toBe(true);
+  expect(model.messages().length).toBe(1);
+  expect(model.messages()[0]?.isStreaming).toBe(false);
+  expect(model.guardianReview("rev1")?.retryApproved).toBe(false);
+
+  // A late non-terminal replay must not reopen the settled decision.
+  expect(model.applyNotification("item/autoApprovalReview", params("inProgress") as never)).toBe(false);
+  expect(model.messages()[0]?.review?.status).toBe("denied");
+
+  // Approving the retry settles the row and keeps it that way.
+  expect(model.markGuardianRetryApproved("rev1")).toBe(true);
+  expect(model.guardianReview("rev1")?.retryApproved).toBe(true);
+  expect(model.markGuardianRetryApproved("missing")).toBe(false);
+
+  // A review for another thread is not this model's business.
+  expect(model.applyNotification("item/autoApprovalReview", params("approved", { threadId: "t2" }) as never)).toBe(false);
+});
