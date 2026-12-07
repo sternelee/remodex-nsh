@@ -342,6 +342,117 @@ function sanitizeAccountResult(method: string, result: unknown): unknown {
   return result ?? null;
 }
 
+/**
+ * Models whose app-server build rejects `summary` on `turn/start`; the original
+ * bridge clears it instead of letting the turn fail.
+ */
+const MODELS_WITHOUT_REASONING_SUMMARY = ["gpt-5.3-codex-spark"];
+
+function turnStartModel(params: AnyRecord): string {
+  const collaboration = isRecord(params.collaborationMode) ? params.collaborationMode : null;
+  const settings = collaboration && isRecord(collaboration.settings) ? collaboration.settings : null;
+  return (normalizeNonEmptyString(params.model) || normalizeNonEmptyString(settings?.model)).toLowerCase();
+}
+
+/**
+ * Mirrors the original bridge's ingress repairs for `turn/start` before Codex
+ * sees the request:
+ *
+ * - a phone that predates runtime-settings sync gets an explicit
+ *   `serviceTier: "default"`, so "inherit" and "off" stay distinguishable;
+ * - `fast` becomes `priority`, and a cleared tier omits the field;
+ * - the legacy top-level `model`/`effort` wins over a stale
+ *   `collaborationMode.settings` copy, which Codex treats as authoritative;
+ * - `summary` is cleared for models whose app-server rejects it.
+ *
+ * Returns the same text when nothing changed, so the forward stays byte-for-byte.
+ */
+export function normalizePhoneTurnStart(raw: string): string {
+  const request = parseBridgeMessage(raw);
+  if (!request || request.method !== "turn/start") return raw;
+  const params: AnyRecord = { ...(request.params ?? {}) };
+  let changed = false;
+
+  if (
+    params.remodexRuntimeSettingsVersion !== REMODEX_RUNTIME_SETTINGS_VERSION
+    && !hasOwnKey(params, "serviceTier")
+    && !hasOwnKey(params, "service_tier")
+  ) {
+    params.serviceTier = "default";
+    changed = true;
+  }
+
+  if (hasOwnKey(params, "remodexRuntimeSettingsVersion")) {
+    delete params.remodexRuntimeSettingsVersion;
+    changed = true;
+  }
+
+  if (hasOwnKey(params, "serviceTier") && params.serviceTier != null) {
+    const tier = normalizeServiceTierValue(params.serviceTier);
+    if (params.serviceTier !== tier) {
+      params.serviceTier = tier;
+      changed = true;
+    }
+  } else if (hasOwnKey(params, "service_tier") && params.service_tier != null) {
+    params.serviceTier = normalizeServiceTierValue(params.service_tier);
+    delete params.service_tier;
+    changed = true;
+  } else if (hasOwnKey(params, "serviceTier")) {
+    // An explicit null means "no tier": drop the field rather than send null.
+    delete params.serviceTier;
+    changed = true;
+  }
+
+  const model = normalizeNonEmptyString(params.model);
+  const effort = normalizeNonEmptyString(params.effort);
+  const collaborationKey = hasOwnKey(params, "collaborationMode")
+    ? "collaborationMode"
+    : hasOwnKey(params, "collaboration_mode")
+      ? "collaboration_mode"
+      : "";
+  if (collaborationKey) {
+    const collaboration = isRecord(params[collaborationKey]) ? params[collaborationKey] : null;
+    const settings = collaboration && isRecord(collaboration.settings) ? collaboration.settings : null;
+    if (settings) {
+      const nextSettings: AnyRecord = { ...settings };
+      let settingsChanged = false;
+      if (model && normalizeNonEmptyString(nextSettings.model) !== model) {
+        nextSettings.model = model;
+        settingsChanged = true;
+      }
+      if (effort && normalizeNonEmptyString(nextSettings.reasoning_effort) !== effort) {
+        nextSettings.reasoning_effort = effort;
+        settingsChanged = true;
+      }
+      if (settingsChanged) {
+        params[collaborationKey] = { ...collaboration, settings: nextSettings };
+        changed = true;
+      }
+    }
+  }
+
+  if (params.summary !== "none" && MODELS_WITHOUT_REASONING_SUMMARY.includes(turnStartModel(params))) {
+    params.summary = "none";
+    changed = true;
+  }
+
+  if (!changed) return raw;
+  // `parseBridgeMessage` keeps the wire text in `raw`; it must not travel onward
+  // as a JSON-RPC member, so the envelope is rebuilt from the parsed fields.
+  const { raw: _wire, params: _params, ...envelope } = request;
+  return JSON.stringify({ ...envelope, params });
+}
+
+/** `fast` is the phone's word for Codex's `priority` tier; empty means Standard. */
+function normalizeServiceTierValue(value: unknown): string {
+  const tier = normalizeNonEmptyString(value).toLowerCase();
+  return !tier || tier === "default" ? "default" : tier === "fast" ? "priority" : tier;
+}
+
+function hasOwnKey(value: AnyRecord, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
 export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
   const initialize = options.initializeController ?? createInitializeController({
     bridgeVersion: options.bridgeVersion ?? null,
@@ -367,7 +478,7 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
   const context: BridgeHandlerContext = {
     send: options.send,
     track: options.track,
-    forwardToCodex: options.forwardToCodex,
+    forwardToCodex: (raw: string) => forward(raw),
     now: options.now ?? (() => Date.now()),
     bridgeVersion: options.bridgeVersion ?? null,
     account: options.account,
@@ -375,13 +486,17 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
     forwardThreadSettingsUpdate: options.forwardThreadSettingsUpdate,
   };
 
+  function forward(raw: string): void {
+    options.forwardToCodex(normalizePhoneTurnStart(raw));
+  }
+
   function handle(raw: string): BridgeOutcome {
     const request = parseBridgeMessage(raw);
     if (!request) {
       // A phone-issued *response* (approval decision, prompt answer) carries an id
       // and no method; it belongs to the Codex app-server, not the bridge.
       if (isPhoneResponseEnvelope(raw)) {
-        options.forwardToCodex(raw);
+        forward(raw);
         return "forwarded";
       }
       options.onUnhandled?.(raw);
@@ -390,7 +505,7 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
     for (const handler of handlerChain) {
       if (handler(request, context)) return "handled";
     }
-    options.forwardToCodex(raw);
+    forward(raw);
     return "forwarded";
   }
 

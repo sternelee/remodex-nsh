@@ -166,7 +166,8 @@ test("fast mode and plan mode ride on turn/start the way the iPhone app sends th
   codex.deliver({ jsonrpc: "2.0", id: turnRequest.id, result: { turn: { id: "turn_plan" } } });
   expect(await prompt).toBe("turn_plan");
 
-  // Turning both off leaves no fields behind: a plain `turn/start`.
+  // Turning both off sends no mode payload; the bridge then stamps the explicit
+  // Standard tier (the original bridge's "inherit vs off" repair).
   controller.setTurnOptions("thread_a", { serviceTier: "default", collaborationMode: "default" });
   const beforePlain = codex.sent.length;
   const plain = controller.sendPrompt("thread_a", "Just the diff, please");
@@ -174,7 +175,7 @@ test("fast mode and plan mode ride on turn/start the way the iPhone app sends th
   const plainRequest = codex.lastRequest();
   expect(plainRequest.method).toBe("turn/start");
   const plainParams = plainRequest.params as Record<string, unknown>;
-  expect(plainParams.serviceTier).toBe(undefined);
+  expect(plainParams.serviceTier).toBe("default");
   expect(plainParams.collaborationMode).toBe(undefined);
   codex.deliver({ jsonrpc: "2.0", id: plainRequest.id, result: { turn: { id: "turn_plain" } } });
   expect(await plain).toBe("turn_plain");

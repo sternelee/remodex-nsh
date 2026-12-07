@@ -10,6 +10,7 @@ import {
   buildErrorResponse,
   toBridgeErrorPayload,
   createRuntimeSettingsHandler,
+  normalizePhoneTurnStart,
   REMODEX_RUNTIME_SETTINGS_VERSION,
   BRIDGE_MANAGED_REQUEST_ID_PREFIX,
   buildBridgeManagedRequestId,
@@ -439,4 +440,92 @@ test("runtime settings handler reports failures", async () => {
   await Promise.resolve();
   await Promise.resolve();
   expect(JSON.parse(state.sent[0]).error.data.errorCode).toBe("runtime_settings_update_failed");
+});
+
+test("phone turn/start is repaired before Codex sees it", () => {
+  // A phone that predates runtime-settings sync inherits nothing: it is told
+  // Standard explicitly, because "inherit" and "off" must stay distinguishable.
+  const legacy = normalizePhoneTurnStart(JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [] },
+  }));
+  expect(JSON.parse(legacy).params.serviceTier).toBe("default");
+
+  // Fast is the phone's word for Codex's priority tier.
+  const fast = normalizePhoneTurnStart(JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [], serviceTier: "fast" },
+  }));
+  expect(JSON.parse(fast).params.serviceTier).toBe("priority");
+
+  // An explicit null drops the field instead of sending null through.
+  const cleared = normalizePhoneTurnStart(JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [], serviceTier: null },
+  }));
+  expect("serviceTier" in JSON.parse(cleared).params).toBe(false);
+
+  // A modern client's version marker never reaches the app-server.
+  const marked = normalizePhoneTurnStart(JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [], serviceTier: "default", remodexRuntimeSettingsVersion: 2 },
+  }));
+  expect("remodexRuntimeSettingsVersion" in JSON.parse(marked).params).toBe(false);
+
+  // The legacy top-level model/effort win over a stale nested copy, which Codex
+  // treats as authoritative.
+  const aligned = normalizePhoneTurnStart(JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: {
+      threadId: "t1",
+      input: [],
+      model: "gpt-5.1-codex",
+      effort: "high",
+      collaborationMode: { mode: "plan", settings: { model: "gpt-4.1", reasoning_effort: "low" } },
+    },
+  }));
+  expect(JSON.parse(aligned).params.collaborationMode).toEqual({
+    mode: "plan",
+    settings: { model: "gpt-5.1-codex", reasoning_effort: "high" },
+  });
+
+  // Models whose app-server rejects `summary` get it cleared.
+  const spark = normalizePhoneTurnStart(JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [], model: "gpt-5.3-codex-spark" },
+  }));
+  expect(JSON.parse(spark).params.summary).toBe("none");
+
+  // Anything else is forwarded byte-for-byte.
+  const other = JSON.stringify({ id: 9, method: "thread/read", params: { threadId: "t1" } });
+  expect(normalizePhoneTurnStart(other)).toBe(other);
+  const plain = JSON.stringify({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [], serviceTier: "priority" },
+  });
+  expect(normalizePhoneTurnStart(plain)).toBe(plain);
+
+  // A repaired envelope carries no transport bookkeeping (`raw`) into Codex.
+  expect(JSON.parse(fast)).toEqual({
+    id: 9,
+    method: "turn/start",
+    params: { threadId: "t1", input: [], serviceTier: "priority" },
+  });
+});
+
+test("the router forwards repaired turn/start and leaves other methods alone", () => {
+  const state = harness();
+  const router = makeRouter(state);
+  router.handle(JSON.stringify({ id: 1, method: "turn/start", params: { threadId: "t1", input: [], serviceTier: "fast" } }));
+  router.handle(JSON.stringify({ id: 2, method: "thread/list", params: {} }));
+  expect(state.forwarded.length).toBe(2);
+  expect(JSON.parse(state.forwarded[0]).params.serviceTier).toBe("priority");
+  expect(state.forwarded[1]).toBe(JSON.stringify({ id: 2, method: "thread/list", params: {} }));
 });
