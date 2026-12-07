@@ -45,6 +45,15 @@ import {
 } from "./phone-models";
 import { decodeFileMatches, rankFileMatches, type PhoneFileMatch } from "./phone-files";
 import {
+  GOAL_EPHEMERAL_MESSAGE,
+  GOAL_UNSUPPORTED_MESSAGE,
+  goalErrorMessage,
+  goalFromReply,
+  goalSetParams,
+  type PhoneGoalUpdate,
+  type PhoneThreadGoal,
+} from "./phone-goal";
+import {
   decodePlugins,
   decodeSkills,
   mentionablePlugins,
@@ -255,6 +264,14 @@ export interface PhoneUiController {
   rateLimits(): Promise<PhoneRateLimitRow[]>;
   /** The rows already received, without another round trip. */
   lastRateLimits(): PhoneRateLimitRow[];
+  /** The goal the Mac has stored for a task (`thread/goal/get`), if any. */
+  threadGoal(threadId: string): Promise<PhoneThreadGoal | null>;
+  /** The goal this phone last saw for a task, from a reply or a notification. */
+  lastThreadGoal(threadId: string): PhoneThreadGoal | null;
+  /** `thread/goal/set`; omitted fields keep the server's value. */
+  setThreadGoal(threadId: string, update: PhoneGoalUpdate): Promise<PhoneThreadGoal>;
+  /** `thread/goal/clear`; true when the server actually deleted a goal. */
+  clearThreadGoal(threadId: string): Promise<boolean>;
   onStateChange(handler: (snapshot: PhoneUiSnapshot) => void): void;
   profileRecord(): PhoneProfile;
   stop(): void;
@@ -312,6 +329,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let snapshot: PhoneUiSnapshot = emptySnapshot();
   const models = new Map<string, ThreadModel>();
   const queued = new Map<string, string[]>();
+  // Goals persist on the Mac; this map is only the phone's mirror of the last
+  // answer, so the chip renders before the next round trip.
+  const goalsByThread = new Map<string, PhoneThreadGoal>();
   const turnOptionsByThread = new Map<string, PhoneTurnOptions>();
   const accessModeByThread = new Map<string, PhoneAccessMode>();
   // Tasks the Mac archived or deleted while this phone was listening; the row
@@ -431,6 +451,13 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const buckets = rateLimitBucketsFromMessage(params);
       if (buckets.length > 0) rateLimits = mergeRateLimitBuckets(rateLimits, buckets);
     }
+    if (threadId && (method === "thread/goal/updated" || method === "thread/goal/cleared")) {
+      // The persisted goal is authoritative: a set from the Mac (or another
+      // phone) replaces this mirror, and a clear drops the chip.
+      const goal = method === "thread/goal/cleared" ? null : goalFromReply(params);
+      if (goal) goalsByThread.set(goal.threadId, goal);
+      else goalsByThread.delete(threadId);
+    }
     if (threadId) {
       const model = getModel(threadId);
       model.applyNotification(method, params);
@@ -462,7 +489,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
                         ? (typeof params.data === "string" ? params.data.trimEnd() : "")
                         : method === "account/rateLimits/updated"
                           ? "Usage limits updated"
-                          : method;
+                          : method === "thread/goal/updated"
+                            ? "Task goal updated"
+                            : method === "thread/goal/cleared"
+                              ? "Task goal cleared"
+                              : method;
     feed.unshift({ method, summary });
     if (feed.length > 50) feed.pop();
     if ((method === "turn/completed" || method === "turn/failed") && threadId) {
@@ -1057,6 +1088,66 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       return visibleRateLimitRows(rateLimits);
     },
     lastRateLimits: () => visibleRateLimitRows(rateLimits),
+    threadGoal: async (threadId: string) => {
+      const current = requireSession("Reading the task goal");
+      try {
+        const value = (await current.rpc.request(
+          "thread/goal/get",
+          { threadId } as unknown as JsonValue
+        )) as JsonValue;
+        const goal = goalFromReply(value);
+        if (goal) goalsByThread.set(threadId, goal);
+        else goalsByThread.delete(threadId);
+        return goal;
+      } catch (error) {
+        // A runtime without goals, or a temporary thread, simply has no goal;
+        // the mirror drops a stale chip but a transport blip keeps it.
+        const message = error instanceof Error ? error.message : String(error);
+        const code = isJsonObject(error) && typeof error.code === "number" ? error.code : null;
+        const text = goalErrorMessage(message, code);
+        if (text === GOAL_EPHEMERAL_MESSAGE || text === GOAL_UNSUPPORTED_MESSAGE) {
+          goalsByThread.delete(threadId);
+          return null;
+        }
+        throw new Error(text);
+      }
+    },
+    lastThreadGoal: (threadId: string) => goalsByThread.get(threadId) ?? null,
+    setThreadGoal: async (threadId: string, update: PhoneGoalUpdate) => {
+      const current = requireSession("Changing the task goal");
+      const params = goalSetParams(threadId, update);
+      try {
+        const value = (await current.rpc.request(
+          "thread/goal/set",
+          params as unknown as JsonValue
+        )) as JsonValue;
+        const goal = goalFromReply(value);
+        if (!goal) throw new Error("The Codex runtime returned an unexpected goal payload.");
+        goalsByThread.set(goal.threadId, goal);
+        publish();
+        return goal;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const code = isJsonObject(error) && typeof error.code === "number" ? error.code : null;
+        throw new Error(goalErrorMessage(message, code));
+      }
+    },
+    clearThreadGoal: async (threadId: string) => {
+      const current = requireSession("Clearing the task goal");
+      try {
+        const value = (await current.rpc.request(
+          "thread/goal/clear",
+          { threadId } as unknown as JsonValue
+        )) as JsonValue;
+        goalsByThread.delete(threadId);
+        publish();
+        return isJsonObject(value) && value.cleared === true;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const code = isJsonObject(error) && typeof error.code === "number" ? error.code : null;
+        throw new Error(goalErrorMessage(message, code));
+      }
+    },
     accountLines: async () => {
       const current = requireSession("Reading the account");
       return accountRows((await current.accountStatus()) as JsonValue);

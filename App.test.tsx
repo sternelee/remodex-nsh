@@ -268,3 +268,24 @@ test("the phone says why a live link is missing instead of silently previewing",
   expect(texts.includes("Live phone link unavailable")).toBe(true);
   expect(texts.includes("nothing is sent to a Mac from this host")).toBe(true);
 });
+
+test("the goal card explains itself and refuses an empty objective", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Fix the flaky handshake test"));
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Start goal"));
+
+  // With no goal the card explains itself instead of showing an empty chip.
+  expect(app.texts().some((text) => text.includes("set one to keep Codex working"))).toBe(true);
+  expect(app.texts()).toContain("Set budget");
+
+  // Starting a goal without an objective is refused locally, before any request.
+  await app.press("Start goal");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("A goal needs an objective.")));
+  // Still no goal, so the card keeps offering to start one.
+  expect(app.texts()).toContain("Start goal");
+});

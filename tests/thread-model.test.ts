@@ -104,3 +104,74 @@ test("token usage and turn diffs are tracked per thread", () => {
   expect(model.diffs().length).toBe(1);
   expect(model.diffs()[0]!.diff).toContain("+line");
 });
+
+test("streamed deltas append to one row per item instead of stacking rows", () => {
+  const model = createThreadModel("t1", () => 100);
+  model.applyThreadRead({ thread: { id: "t1" }, turns: [] } as unknown as never);
+
+  model.applyNotification("item/agentMessage/delta", { turnId: "turn1", itemId: "a1", delta: "Refactor " });
+  model.applyNotification("item/agentMessage/delta", { turnId: "turn1", itemId: "a1", delta: "the bridge." });
+  // A reasoning summary part starts a new paragraph inside the same row.
+  model.applyNotification("item/reasoning/summaryTextDelta", { turnId: "turn1", itemId: "r1", delta: "First trace." });
+  model.applyNotification("item/reasoning/summaryPartAdded", { turnId: "turn1", itemId: "r1", delta: "Second trace." });
+  // Command output is buffered on the row's detail, not its text.
+  model.applyNotification("item/commandExecution/outputDelta", { turnId: "turn1", itemId: "c1", delta: "line 1\n" });
+  model.applyNotification("item/commandExecution/outputDelta", { turnId: "turn1", itemId: "c1", delta: "line 2\n" });
+
+  const messages = model.messages();
+  expect(messages.length).toBe(3);
+  const chat = messages.find((message) => message.id === "a1")!;
+  expect(chat.text).toBe("Refactor the bridge.");
+  expect(chat.isStreaming).toBe(true);
+  const thinking = messages.find((message) => message.id === "r1")!;
+  expect(thinking.text).toBe("First trace.\n\nSecond trace.");
+  const command = messages.find((message) => message.id === "c1")!;
+  expect(command.text).toBe("");
+  expect(command.detail).toBe("line 1\nline 2\n");
+
+  // The canonical snapshot replaces the streamed text without removing the row.
+  model.applyNotification("item/completed", {
+    turnId: "turn1",
+    item: { id: "a1", type: "agentMessage", text: "Refactor the bridge and settle it." },
+  });
+  const completed = model.messages().find((message) => message.id === "a1")!;
+  expect(completed.text).toBe("Refactor the bridge and settle it.");
+  expect(completed.isStreaming).toBe(false);
+});
+
+test("deltas without text are ignored", () => {
+  const model = createThreadModel("t1", () => 100);
+  expect(model.applyNotification("item/agentMessage/delta", { turnId: "turn1", itemId: "a1" })).toBe(false);
+  expect(model.messages().length).toBe(0);
+});
+
+test("thread status keeps a desktop-started run visible without turn/started", () => {
+  const model = createThreadModel("t1", () => 100);
+  model.applyThreadRead({ thread: { id: "t1" }, turns: [] } as unknown as never);
+  expect(model.isRunning()).toBe(false);
+
+  // The Mac starts the run itself; this phone only sees the status broadcast.
+  expect(model.applyNotification("thread/status/changed", { threadId: "t1", status: { type: "active" } })).toBe(true);
+  expect(model.isRunning()).toBe(true);
+
+  // A replayed "running" event describes a past moment, so it must not revive a
+  // run the phone is not streaming (the original checks the replay marker).
+  const idle = createThreadModel("t2", () => 100);
+  idle.applyNotification("thread/status/changed", {
+    threadId: "t2",
+    status: { type: "active" },
+    remodexReplayedEvent: true,
+  });
+  expect(idle.isRunning()).toBe(false);
+
+  model.applyNotification("turn/completed", { threadId: "t1", turnId: "turn1" });
+  expect(model.isRunning()).toBe(false);
+});
+
+test("status spellings normalize the way the original client does", () => {
+  const model = createThreadModel("t1", () => 100);
+  model.applyNotification("thread/status/changed", { threadId: "t1", status: "in_progress" });
+  expect(model.isRunning()).toBe(true);
+  model.applyNotification("thread/status/changed", { threadId: "t1", event: { status: { statusType: "Not-Loaded" } } });
+  expect(model.isRunning()).toBe(false);
+});

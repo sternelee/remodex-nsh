@@ -53,6 +53,14 @@ import {
   revertSummary,
 } from "./src/ui/phone-revert";
 import {
+  goalChip,
+  goalIsResumable,
+  goalStatusLabel,
+  goalUsageSummary,
+  parseGoalBudget,
+  type PhoneThreadGoal,
+} from "./src/ui/phone-goal";
+import {
   pluginMatchesQuery,
   resolveMentionTokens,
   skillLabel,
@@ -307,7 +315,11 @@ function App() {
   // Runtime permissions travel with the task, so the picker follows the open one.
   const phoneAccess = signal<PhoneAccessMode>("on-request");
   const phoneRename = signal("");
-  const phoneGoal = signal("");
+  // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
+  const phoneGoal = signal<PhoneThreadGoal | null>(null);
+  const phoneGoalObjective = signal("");
+  const phoneGoalBudget = signal("");
+  const phoneGoalBusy = signal(false);
   const phonePrompt = signal("");
   const phoneImage = signal("");
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
@@ -853,6 +865,8 @@ function App() {
           lastTurnId()
         ),
       });
+      // Goals persist on the Mac, so the chip asks instead of guessing.
+      await refreshPhoneGoal(thread.id);
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -915,28 +929,95 @@ function App() {
     }
   }
 
-  async function setPhoneGoal(): Promise<void> {
+
+
+  /** The Codex app on the Mac takes the thread over; the phone keeps mirroring it. */
+  /** Reads the persisted goal for the open task; a runtime without goals has none. */
+  async function refreshPhoneGoal(threadId?: string): Promise<void> {
     const active = phone();
-    const thread = phoneSelected();
-    if (!active || !thread) return;
-    const objective = phoneGoal().trim();
-    if (!objective) {
-      phoneNotice.set("Type the goal objective first.");
+    const target = threadId ?? phoneSelected()?.id ?? "";
+    if (!active || !target) {
+      phoneGoal.set(null);
       return;
     }
     try {
-      await active.request("thread/goal/set", {
-        threadId: thread.id,
-        objective,
-        status: "active",
-      });
-      phoneNotice.set("Goal saved on the Mac.");
+      const goal = await active.threadGoal(target);
+      phoneGoal.set(goal);
+      phoneGoalObjective.set(goal?.objective ?? "");
+      phoneGoalBudget.set(goal && goal.tokenBudget !== null ? `${goal.tokenBudget}` : "");
     } catch (error) {
-      phoneNotice.set(`Goal failed: ${error instanceof Error ? error.message : String(error)}`);
+      phoneNotice.set(`Goal read failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
-  /** The Codex app on the Mac takes the thread over; the phone keeps mirroring it. */
+  /**
+   * The goal sheet writes through `thread/goal/set`: pausing and resuming change
+   * only the status, editing rewrites the objective, and an empty budget field
+   * removes the limit — the tri-state the wire protocol needs.
+   */
+  async function changePhoneGoal(mode: "start" | "edit" | "pause" | "resume" | "budget" | "clear"): Promise<void> {
+    const active = phone();
+    const open = phoneSelected();
+    if (!active || !open) {
+      pushPhoneToolLine("Open a task first — goals belong to a task.");
+      return;
+    }
+    phoneGoalBusy.set(true);
+    try {
+      if (mode === "clear") {
+        const cleared = await active.clearThreadGoal(open.id);
+        phoneGoal.set(null);
+        phoneGoalObjective.set("");
+        phoneGoalBudget.set("");
+        phoneNotice.set(cleared ? "Goal cleared." : "That task had no goal to clear.");
+        return;
+      }
+      if (mode === "pause" || mode === "resume") {
+        const goal = await active.setThreadGoal(open.id, {
+          status: mode === "pause" ? "paused" : "active",
+        });
+        phoneGoal.set(goal);
+        phoneNotice.set(`Goal ${goalStatusLabel(goal.status).toLowerCase()}.`);
+        return;
+      }
+      if (mode === "start" || mode === "edit") {
+        const objective = phoneGoalObjective().trim();
+        if (!objective) {
+          phoneNotice.set("A goal needs an objective.");
+          return;
+        }
+        const budget = parseGoalBudget(phoneGoalBudget());
+        if ("error" in budget) {
+          phoneNotice.set(budget.error);
+          return;
+        }
+        const goal = await active.setThreadGoal(open.id, {
+          objective,
+          status: "active",
+          tokenBudget: budget.budget,
+        });
+        phoneGoal.set(goal);
+        phoneGoalBudget.set(goal.tokenBudget === null ? "" : `${goal.tokenBudget}`);
+        phoneNotice.set(`Goal ${goalStatusLabel(goal.status).toLowerCase()} · ${goalUsageSummary(goal)}`);
+        return;
+      }
+      const budget = parseGoalBudget(phoneGoalBudget());
+      if ("error" in budget) {
+        phoneNotice.set(budget.error);
+        return;
+      }
+      const goal = await active.setThreadGoal(open.id, { tokenBudget: budget.budget });
+      phoneGoal.set(goal);
+      phoneGoalBudget.set(goal.tokenBudget === null ? "" : `${goal.tokenBudget}`);
+      phoneNotice.set(budget.budget === null ? "Token budget removed." : "Token budget set.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      phoneGoalBusy.set(false);
+    }
+  }
+
+
   async function continueOnDesktop(): Promise<void> {
     const active = phone();
     const thread = phoneSelected();
@@ -2147,6 +2228,66 @@ function App() {
                       disabled={busy() || !selected.revertDiff.trim()}
                     />
                   </View>
+                  {card("Goal", phoneGoal() ? goalChip(phoneGoal()!) : "No goal — set one to keep Codex working on it.", (
+                    <View class="gap-2">
+                      <Text class="text-[11px] text-muted-foreground">
+                        {phoneGoal()
+                          ? goalUsageSummary(phoneGoal()!)
+                          : "A goal the Mac keeps in view; active goals continue on their own."}
+                      </Text>
+                      <Editor testID="goal-objective" accessibilityLabel="Goal objective"
+                        value={phoneGoalObjective()}
+                        language="plaintext"
+                        lineNumbers={false}
+                        softWrap={true}
+                        placeholder="What should Codex keep working on?"
+                        onChange={(event: { value: string }) => phoneGoalObjective.set(event.value)}
+                      />
+                      <View class="flex-row flex-wrap gap-2">
+                        <ActionButton
+                          label={phoneGoal() ? "Save goal" : "Start goal"}
+                          onPress={() => void changePhoneGoal(phoneGoal() ? "edit" : "start")}
+                          disabled={busy() || phoneGoalBusy()}
+                        />
+                        {phoneGoal()?.status === "active" ? (
+                          <ActionButton
+                            label="Pause goal"
+                            onPress={() => void changePhoneGoal("pause")}
+                            disabled={busy() || phoneGoalBusy()}
+                          />
+                        ) : null}
+                        {phoneGoal() && goalIsResumable(phoneGoal()!) ? (
+                          <ActionButton
+                            label="Resume goal"
+                            onPress={() => void changePhoneGoal("resume")}
+                            disabled={busy() || phoneGoalBusy()}
+                          />
+                        ) : null}
+                        {phoneGoal() ? (
+                          <ActionButton
+                            label="Clear goal"
+                            onPress={() => void changePhoneGoal("clear")}
+                            disabled={busy() || phoneGoalBusy()}
+                          />
+                        ) : null}
+                      </View>
+                      <View class="flex-row gap-2">
+                        <Editor testID="goal-budget" accessibilityLabel="Goal budget"
+                          value={phoneGoalBudget()}
+                          language="plaintext"
+                          lineNumbers={false}
+                          placeholder="Token budget (optional)"
+                          onChange={(event: { value: string }) => phoneGoalBudget.set(event.value)}
+                        />
+                        <ActionButton
+                          label="Set budget"
+                          onPress={() => void changePhoneGoal("budget")}
+                          disabled={busy() || phoneGoalBusy()}
+                        />
+                      </View>
+                    </View>
+                  ))}
+
                   {card("Git", gitStatusSummary(phoneGitState()), (
                     <View class="gap-2">
                       <Text class="text-[11px] text-muted-foreground">
@@ -2204,15 +2345,6 @@ function App() {
                     }
                   />
                   <View class="flex-row gap-2">
-                    <Editor
-                      value={phoneGoal()}
-                      language="plaintext"
-                      lineNumbers={false}
-                      placeholder="goal for this task (objective the Mac agent keeps in view)"
-                      onChange={(event: { value: string }) => phoneGoal.set(event.value)}
-                    />
-                  </View>
-                  <View class="flex-row gap-2">
                     <Toggle
                       pressed={phoneFastMode()}
                       disabled={!fastModeAllowed(selected.id)}
@@ -2232,7 +2364,6 @@ function App() {
                   </View>
                   <View class="flex-row gap-2">
                     <ActionButton label="Apply task settings" onPress={() => void applyPhoneThreadSettings()} disabled={busy()} />
-                    <ActionButton label="Set goal" onPress={() => void setPhoneGoal()} disabled={busy()} />
                     <ActionButton label="Continue on desktop" onPress={() => void continueOnDesktop()} disabled={busy()} />
                   </View>
                   <Editor

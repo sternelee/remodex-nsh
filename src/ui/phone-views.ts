@@ -29,6 +29,19 @@ export interface PhoneMessageRow {
   path: string | null;
 }
 
+export const OUTPUT_TAIL_LINES = 4;
+export const OUTPUT_TAIL_CHARS = 400;
+
+/** The last few lines of streamed output, trimmed for a single detail line. */
+export function outputTail(detail: string | null | undefined): string {
+  const text = (detail ?? "").trim();
+  if (!text) return "";
+  const lines = text.split("\n");
+  const tail = lines.slice(Math.max(0, lines.length - OUTPUT_TAIL_LINES)).join("\n");
+  const clipped = tail.length > OUTPUT_TAIL_CHARS ? tail.slice(tail.length - OUTPUT_TAIL_CHARS) : tail;
+  return lines.length > OUTPUT_TAIL_LINES || clipped !== tail ? `… ${clipped}` : clipped;
+}
+
 export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
   return messages.map((message) => {
     const label =
@@ -41,6 +54,10 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
     if (message.filePath) details.push(message.filePath);
     if (message.toolName) details.push(message.toolName);
     if (message.subagentName) details.push(message.subagentName);
+    // Streamed output arrives apart from the row's text; the tail is what a
+    // reader needs on a phone, the whole buffer stays in the model.
+    const output = outputTail(message.detail);
+    if (output) details.push(output);
     return {
       id: message.id,
       label,

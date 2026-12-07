@@ -51,6 +51,8 @@ export interface ThreadMessage {
   planSteps?: PlanStep[];
   promptQuestion?: string | null;
   subagentName?: string | null;
+  /** Output kept apart from the row's `text` (command output, tool activity). */
+  detail?: string | null;
 }
 
 export interface ThreadUsage {
@@ -143,6 +145,92 @@ function itemTimestamp(item: JsonObject): number | null {
   return null;
 }
 
+/** `thread/status/changed` spellings collapse to one comparable token. */
+export function normalizeThreadStatusType(value: unknown): string {
+  if (typeof value !== "string") return "";
+  return value.trim().toLowerCase().replace(/[_\-\s]/g, "");
+}
+
+const RUNNING_STATUS_TYPES = new Set([
+  "active",
+  "running",
+  "processing",
+  "inprogress",
+  "started",
+  "pending",
+]);
+
+const SETTLED_STATUS_TYPES = new Set([
+  "idle",
+  "notloaded",
+  "completed",
+  "done",
+  "finished",
+  "stopped",
+]);
+
+/**
+ * The status word a `thread/status/changed` notification carries. The runtime
+ * sends it as `status.type`, a bare `status` string, or nested under `event`.
+ */
+export function threadStatusType(params: JsonObject): string {
+  const event = asObject(params.event);
+  const status = asObject(params.status) ?? asObject(event?.status);
+  const candidates: unknown[] = [
+    status?.type,
+    status?.statusType,
+    status?.status_type,
+    params.status,
+    event?.status,
+  ];
+  for (const candidate of candidates) {
+    const text = normalizeThreadStatusType(candidate);
+    if (text) return text;
+  }
+  return "";
+}
+
+type DeltaKind = "chat" | "thinking" | "commandExecution" | "toolActivity" | "fileChange" | "plan";
+
+const DELTA_METHODS: Record<string, DeltaKind> = {
+  "item/agentMessage/delta": "chat",
+  "codex/event/agent_message_delta": "chat",
+  "codex/event/agent_message_content_delta": "chat",
+  "item/plan/delta": "plan",
+  "item/reasoning/summaryTextDelta": "thinking",
+  "item/reasoning/textDelta": "thinking",
+  "item/reasoning/summaryPartAdded": "thinking",
+  "item/fileChange/outputDelta": "fileChange",
+  "item/toolCall/outputDelta": "toolActivity",
+  "item/toolCall/output_delta": "toolActivity",
+  "item/tool_call/outputDelta": "toolActivity",
+  "item/tool_call/output_delta": "toolActivity",
+  "item/commandExecution/outputDelta": "commandExecution",
+  "item/command_execution/outputDelta": "commandExecution",
+};
+
+/** The delta a streaming notification carries, or `null` when it has none. */
+export function deltaText(params: JsonObject): string | null {
+  const event = asObject(params.event);
+  const candidates: unknown[] = [
+    params.delta,
+    params.textDelta,
+    params.text_delta,
+    params.text,
+    params.summary,
+    params.part,
+    event?.delta,
+    event?.text,
+    event?.summary,
+    event?.part,
+  ];
+  for (const candidate of candidates) {
+    const text = typeof candidate === "string" ? candidate : null;
+    if (text) return text;
+  }
+  return null;
+}
+
 export interface ThreadModel {
   thread(): ThreadSummary | null;
   messages(): ThreadMessage[];
@@ -150,6 +238,8 @@ export interface ThreadModel {
   pendingPrompt(): ThreadMessage | null;
   search(query: string): ThreadMessage[];
   isStreaming(): boolean;
+  /** Whether the Mac last reported this thread as running (`thread/status/changed`). */
+  isRunning(): boolean;
   usage(): ThreadUsage | null;
   diffs(): ThreadDiff[];
   applyThreadRead(value: JsonValue): void;
@@ -169,6 +259,9 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
   let usage: ThreadUsage | null = null;
   let diffs: ThreadDiff[] = [];
   const streaming = new Set<string>();
+  // `thread/status/changed` can arrive without a `turn/started` for this phone
+  // (a desktop-started run), so the model remembers the server's last words.
+  let statusRunning = false;
 
   function upsert(next: ThreadMessage, streamingFlag = false): void {
     const index = messages.findIndex((message) => message.id === next.id);
@@ -243,7 +336,10 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
       return this.messages().filter((message) => message.text.toLowerCase().includes(needle));
     },
     isStreaming() {
-      return streaming.size > 0;
+      return streaming.size > 0 || statusRunning;
+    },
+    isRunning() {
+      return streaming.size > 0 || statusRunning;
     },
     usage() {
       return usage;
@@ -289,6 +385,44 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
     applyNotification(method, params): boolean {
       const turnId = asTrimmedString(params.turnId) || asTrimmedString(asObject(params.turn)?.id) || null;
       const item = asObject(params.item) ?? params;
+      const deltaKind = DELTA_METHODS[method];
+      if (deltaKind) {
+        const delta = deltaText(params);
+        if (!delta) return false;
+        const itemId =
+          asTrimmedString(params.itemId) ||
+          asTrimmedString(asObject(params.item)?.id) ||
+          asTrimmedString(params.id) ||
+          null;
+        const id = itemId ?? `${turnId ?? "turn"}:${deltaKind}`;
+        const existing = messages.find((message) => message.id === id);
+        const separator = deltaKind === "thinking" && method === "item/reasoning/summaryPartAdded" ? "\n\n" : "";
+        // Only prose streams into the row's text; output kinds buffer on `detail`.
+        const prose = deltaKind === "chat" || deltaKind === "thinking" || deltaKind === "plan";
+        const appended = `${existing?.text ?? ""}${separator}${delta}`;
+        const detail = prose
+          ? existing?.detail ?? null
+          : `${existing?.detail ?? ""}${delta}`;
+        upsert(
+          {
+            id,
+            threadId,
+            role: "assistant",
+            kind: deltaKind,
+            text: prose ? (existing ? appended : delta) : existing?.text ?? "",
+            createdAt: existing?.createdAt ?? now(),
+            turnId: existing?.turnId ?? turnId,
+            itemId,
+            isStreaming: true,
+            orderIndex: 0,
+            toolName: existing?.toolName ?? null,
+            command: existing?.command ?? null,
+            detail,
+          },
+          true
+        );
+        return true;
+      }
       switch (method) {
         case "item/started":
         case "item/updated": {
@@ -344,6 +478,7 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
         }
         case "turn/completed":
         case "turn/failed": {
+          statusRunning = false;
           for (const message of messages) {
             if (message.turnId === turnId && message.isStreaming) {
               upsert({ ...message, isStreaming: false }, false);
@@ -363,6 +498,25 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
           const diff = asTrimmedString(params.diff) || asTrimmedString(params.unifiedDiff);
           if (!diff) return false;
           diffs = [...diffs.filter((entry) => entry.turnId !== turnId), { turnId, diff }];
+          return false;
+        }
+        case "thread/status/changed": {
+          const status = threadStatusType(params);
+          if (!status) return false;
+          if (RUNNING_STATUS_TYPES.has(status)) {
+            // Replayed status events describe a past moment; only a live one may
+            // put the running indicator back up.
+            if (params.remodexReplayedEvent === true) return false;
+            statusRunning = true;
+            return true;
+          }
+          if (SETTLED_STATUS_TYPES.has(status) || status.includes("error")) {
+            // A replay of an older status must not close a run this phone is
+            // still streaming, so live rows keep the thread running.
+            if (streaming.size > 0) return false;
+            statusRunning = false;
+            return true;
+          }
           return false;
         }
         case "thread/name/updated": {

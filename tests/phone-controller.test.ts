@@ -908,3 +908,78 @@ test("file mentions ask the Mac for paths under the task checkout", async () => 
   controller.stop();
   bridge.stop();
 });
+
+test("goals read, set and clear through the bridge and mirror notifications", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  // Reading a goal that the runtime does not have answers null, not an error.
+  let before = codex.sent.length;
+  const reading = controller.threadGoal("thread_a");
+  await waitFor(() => codex.sent.length > before);
+  let request = codex.lastRequest();
+  expect(request.method).toBe("thread/goal/get");
+  expect(request.params).toEqual({ threadId: "thread_a" } as never);
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { threadId: "thread_a" } });
+  expect(await reading).toBe(null);
+
+  // Setting a goal sends only the fields the caller changed.
+  before = codex.sent.length;
+  const setting = controller.setThreadGoal("thread_a", { objective: "Ship the relay", tokenBudget: 20000 });
+  await waitFor(() => codex.sent.length > before);
+  request = codex.lastRequest();
+  expect(request.method).toBe("thread/goal/set");
+  expect(request.params).toEqual({
+    threadId: "thread_a",
+    objective: "Ship the relay",
+    tokenBudget: 20000,
+  } as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: {
+      goal: {
+        threadId: "thread_a",
+        objective: "Ship the relay",
+        status: "active",
+        tokenBudget: 20000,
+        tokensUsed: 0,
+      },
+    },
+  });
+  const goal = await setting;
+  expect(goal.status).toBe("active");
+  expect(controller.lastThreadGoal("thread_a")?.objective).toBe("Ship the relay");
+
+  // A goal set on the Mac replaces the mirror mid-conversation.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "thread/goal/updated",
+    params: {
+      threadId: "thread_a",
+      goal: { threadId: "thread_a", objective: "Ship the relay", status: "paused", tokensUsed: 4000 },
+    },
+  });
+  await waitFor(() => controller.lastThreadGoal("thread_a")?.status === "paused");
+
+  // Clearing removes it locally without needing another read.
+  before = codex.sent.length;
+  const clearing = controller.clearThreadGoal("thread_a");
+  await waitFor(() => codex.sent.length > before);
+  request = codex.lastRequest();
+  expect(request.method).toBe("thread/goal/clear");
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { cleared: true } });
+  expect(await clearing).toBe(true);
+  expect(controller.lastThreadGoal("thread_a")).toBe(null);
+
+  // A runtime without goals answers method-not-found; that is an empty goal.
+  before = codex.sent.length;
+  const unsupported = controller.threadGoal("thread_b");
+  await waitFor(() => codex.sent.length > before);
+  request = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "method not found" } });
+  expect(await unsupported).toBe(null);
+
+  controller.stop();
+  bridge.stop();
+});

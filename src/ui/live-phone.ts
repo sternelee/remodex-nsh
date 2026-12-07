@@ -12,6 +12,7 @@ import { createNativeHttpPost } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
+import type { PhoneGoalUpdate } from "./phone-goal";
 
 export const PHONE_PREVIEW_NOTICE =
   "This build has no relay or Codex capabilities, so the phone view is a preview; pair it from a desktop build to control a Mac.";
@@ -236,6 +237,19 @@ export function previewPhoneController(): PhoneUiController {
       { id: "primary-secondary", label: "Weekly", window: { usedPercent: 18, durationMins: 10080, resetsAt: null } },
     ],
     lastRateLimits: () => [],
+    threadGoal: async () => null,
+    lastThreadGoal: () => null,
+    setThreadGoal: async (threadId: string, update: PhoneGoalUpdate) => ({
+      threadId,
+      objective: update.objective ?? "",
+      status: update.status ?? "active",
+      tokenBudget: typeof update.tokenBudget === "number" ? update.tokenBudget : null,
+      tokensUsed: 0,
+      timeUsedSeconds: 0,
+      createdAt: 0,
+      updatedAt: 0,
+    }),
+    clearThreadGoal: async () => true,
     accountLines: async () => [
       { label: "ChatGPT", value: linked ? "Signed in" : "Not signed in" },
       { label: "Transport", value: "preview" },
