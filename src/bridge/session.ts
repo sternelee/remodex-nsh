@@ -28,6 +28,8 @@ import type { JsonValue } from "../core/json";
 /** Bridge release version reported to the phone and used for compatibility gates. */
 export const BRIDGE_VERSION = "4.0.0";
 import type { BridgeHandler } from "./router";
+import { enrichThreadRows } from "./runtime-settings";
+import type { ThreadRuntimeSettings } from "./runtime-settings";
 
 export interface BridgeCodexIo {
   /** Writes a raw JSON-RPC line to the app-server stdin. */
@@ -62,6 +64,8 @@ export interface BridgeSessionOptions {
   trustedPhoneDeviceId?: string;
   trustedPhonePublicKey?: string;
   account: AccountStatusReader;
+  /** Reads the stored next-turn settings the phone should see on thread rows. */
+  readThreadSettings?: (threadId: string) => ThreadRuntimeSettings | null;
   /** Persists a phone-driven runtime-settings change for one thread. */
   commitThreadSettings?: ThreadSettingsSink;
   /** Sends the change to Codex first, then persists it. */
@@ -151,6 +155,10 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
   let lastRelayActivityAt = 0;
   let phoneDeviceId: string | null = null;
 
+  // Which method each forwarded request id belongs to, so responses can be
+  // enriched (`thread/list` rows carry the stored runtime settings).
+  const forwardedMethods = new Map<string, string>();
+
   const router = createBridgeRouter({
     bridgeVersion: options.bridgeVersion ?? BRIDGE_VERSION,
     send: (text) => sendToPhone(text),
@@ -159,6 +167,11 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
       void work.then(() => pendingWork.delete(work), () => pendingWork.delete(work));
     },
     forwardToCodex: (raw) => {
+      const forwarded = parseBridgeMessage(raw);
+      const id = forwarded?.id;
+      if (forwarded && id !== undefined && id !== null) {
+        forwardedMethods.set(String(id), forwarded.method ?? "");
+      }
       options.codex.send(raw);
     },
     account: options.account,
@@ -376,7 +389,15 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
       settleCodexResponse(parsed);
       const normalized = router.normalizeOutbound(parsed);
       if (!normalized) return;
-      await sendToPhone(fitRelayPayload(JSON.stringify(normalized)));
+      const responseId = normalized.id;
+      const method = responseId === undefined || responseId === null
+        ? undefined
+        : forwardedMethods.get(String(responseId));
+      if (method) forwardedMethods.delete(String(responseId));
+      const enriched = method && options.readThreadSettings
+        ? enrichThreadRows(method, normalized, options.readThreadSettings)
+        : normalized;
+      await sendToPhone(fitRelayPayload(JSON.stringify(enriched)));
       return;
     }
     await sendToPhone(fitRelayPayload(raw));

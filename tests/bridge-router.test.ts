@@ -29,6 +29,7 @@ import {
   normalizeThreadSettingsUpdate,
   threadSettingsFromRuntimeSettings,
   createThreadRuntimeSettingsStore,
+  enrichThreadRows,
 } from "../src/bridge/runtime-settings";
 
 interface Harness {
@@ -528,4 +529,43 @@ test("the router forwards repaired turn/start and leaves other methods alone", (
   expect(state.forwarded.length).toBe(2);
   expect(JSON.parse(state.forwarded[0]).params.serviceTier).toBe("priority");
   expect(state.forwarded[1]).toBe(JSON.stringify({ id: 2, method: "thread/list", params: {} }));
+});
+
+test("thread rows carry the stored runtime settings the phone reads", () => {
+  const store = createThreadRuntimeSettingsStore({ now: () => 1_000, randomId: () => "epoch" });
+  store.commit("t1", { model: "gpt-5", effort: "high", serviceTier: "priority" }, { source: "phone" });
+
+  const list = enrichThreadRows("thread/list", {
+    id: 1,
+    result: { data: [{ id: "t1" }, { id: "t2" }] },
+  }, (threadId) => store.get(threadId));
+  const rows = (list as { result: { data: Array<Record<string, unknown>> } }).result.data;
+  const settings = rows[0].runtimeSettings as Record<string, unknown>;
+  expect(settings.model).toBe("gpt-5");
+  expect(settings.reasoningEffort).toBe("high");
+  expect(settings.serviceTier).toBe("priority");
+  expect(settings.source).toBe("phone");
+  // Legacy flat fields stay readable, and `priority` is reported back as `fast`.
+  expect(rows[0].model).toBe("gpt-5");
+  expect(rows[0].reasoningEffort).toBe("high");
+  expect(rows[0].serviceTier).toBe("fast");
+  expect(rows[0].runtimeSettingsRevision).toBe(1);
+  expect(rows[0].runtimeSettingsSource).toBe("phone");
+  // A thread with no stored settings is left exactly as Codex sent it.
+  expect(rows[1]).toEqual({ id: "t2" });
+
+  const read = enrichThreadRows("thread/read", {
+    id: 2,
+    result: { thread: { threadId: "t1", model: "codex-sent" } },
+  }, (threadId) => store.get(threadId));
+  const thread = (read as { result: { thread: Record<string, unknown> } }).result.thread;
+  // Codex's own model wins over the stored next-turn one.
+  expect(thread.model).toBe("codex-sent");
+  expect((thread.runtimeSettings as Record<string, unknown>).model).toBe("gpt-5");
+
+  // Error envelopes and unrelated methods pass through untouched.
+  const errored = { id: 3, error: { message: "boom" } };
+  expect(enrichThreadRows("thread/list", errored, (threadId) => store.get(threadId))).toEqual(errored);
+  const other = { id: 4, result: { data: [{ id: "t1" }] } };
+  expect(enrichThreadRows("thread/start", other, (threadId) => store.get(threadId))).toEqual(other);
 });

@@ -1036,6 +1036,7 @@ export async function startDesktopBridge(options: {
       pushTracker.handleOutbound(raw);
     },
     account,
+    readThreadSettings: (threadId) => runtimeSettings.get(threadId),
     commitThreadSettings: async (threadId, params) => {
       const snapshot = runtimeSettings.commit(threadId, params, { source: "phone" });
       return snapshot ? { runtimeSettings: snapshot } : null;

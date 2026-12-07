@@ -136,6 +136,63 @@ export function threadSettingsFromRuntimeSettings(settings: unknown): AnyRecord 
   return result;
 }
 
+/**
+ * Thread rows the phone reads (`thread/list`, `thread/read`, `thread/resume`)
+ * carry the stored next-turn settings, exactly like the original bridge's
+ * `attachToThread`: the v2 object plus the legacy flat fields the old iOS
+ * builds read, with `priority` reported back as `fast`.
+ */
+export function attachThreadRuntimeSettings(
+  thread: unknown,
+  settings: ThreadRuntimeSettings | null,
+): unknown {
+  if (!isRecord(thread) || !settings) return thread;
+  thread.runtimeSettings = { ...settings };
+  const legacy: AnyRecord = thread;
+  const model = trimmed(legacy.model) || trimmed(settings.model);
+  if (model) legacy.model = model;
+  if (hasOwn(settings, "reasoningEffort")) legacy.reasoningEffort = settings.reasoningEffort;
+  if (hasOwn(settings, "serviceTier")) {
+    legacy.serviceTier = settings.serviceTier === "priority" ? "fast" : settings.serviceTier;
+  }
+  legacy.runtimeSettingsRevision = settings.revision;
+  legacy.runtimeSettingsUpdatedAt = settings.updatedAt;
+  legacy.runtimeSettingsSource = settings.source;
+  return thread;
+}
+
+const THREAD_ROW_KEYS = ["data", "items", "threads"];
+
+function threadRowId(thread: AnyRecord): string {
+  return trimmed(thread.id) || trimmed(thread.threadId);
+}
+
+/**
+ * Visits every thread row of a `thread/*` response once, so one traversal feeds
+ * every enricher. Mirrors `forEachThreadRowInResponse` in the original bridge.
+ */
+export function enrichThreadRows(
+  method: string,
+  envelope: unknown,
+  read: (threadId: string) => ThreadRuntimeSettings | null,
+): unknown {
+  if (!isRecord(envelope) || envelope.error) return envelope;
+  const result = isRecord(envelope.result) ? envelope.result : null;
+  if (!result) return envelope;
+  if (method === "thread/read" || method === "thread/resume") {
+    const thread = isRecord(result.thread) ? result.thread : null;
+    if (thread) attachThreadRuntimeSettings(thread, read(threadRowId(thread)));
+    return envelope;
+  }
+  const key = THREAD_ROW_KEYS.find((candidate) => Array.isArray(result[candidate]));
+  if (!key) return envelope;
+  for (const row of result[key] as unknown[]) {
+    if (!isRecord(row)) continue;
+    attachThreadRuntimeSettings(row, read(threadRowId(row)));
+  }
+  return envelope;
+}
+
 export interface RuntimeSettingsStoreOptions {
   now?: () => number;
   maxThreads?: number;

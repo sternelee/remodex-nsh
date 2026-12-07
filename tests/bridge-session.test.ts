@@ -15,6 +15,7 @@ import {
 import type { PairingPayload } from "../src/secure/protocol";
 import type { RelaySocketLike } from "../src/relay/client";
 import { createGitOperations } from "../src/bridge/git";
+import { createThreadRuntimeSettingsStore } from "../src/bridge/runtime-settings";
 import { createGitHandler } from "../src/bridge/local-handlers";
 
 interface CapturedRelay {
@@ -353,4 +354,67 @@ test("bridge routes git actions locally without Codex", async () => {
   await session.handleRelayFrame(JSON.stringify(forwarded));
   await session.settle();
   expect(codex.sent.length).toBe(1);
+});
+
+test("thread/list replies hand the phone the stored runtime settings", async () => {
+  const macIdentity = (await generateDeviceIdentity("dev_mac_settings")).identity;
+  const phoneIdentity = (await generateDeviceIdentity("dev_phone_settings")).identity;
+  const relay = captureRelay();
+  const codex = fakeCodex();
+  const store = createThreadRuntimeSettingsStore({ now: () => 5, randomId: () => "epoch" });
+  store.commit("t-1", { model: "gpt-5", effort: "high", serviceTier: "priority" }, { source: "phone" });
+
+  const session = createBridgeSession({
+    sessionId: "sess-settings",
+    relayUrl: "wss://relay.example.com",
+    displayName: "Mac",
+    identity: macIdentity,
+    codex: codex.io,
+    connector: relay.connector,
+    account: { readStatus: () => Promise.resolve(null) },
+    readThreadSettings: (threadId) => store.get(threadId),
+    now: () => 1_700_000_000_000,
+    startWarm: true,
+  });
+  session.start();
+  const pairing = JSON.parse(session.pairingPayloadText()) as PairingPayload;
+  const pending = await startPhoneHandshake({
+    pairing,
+    identity: phoneIdentity,
+    phoneDeviceId: phoneIdentity.deviceId,
+    now: 1_700_000_000_000,
+  });
+  await session.handleRelayFrame(JSON.stringify(pending.clientHello));
+  await session.settle();
+  const completed = await finishPhoneHandshake(
+    pending,
+    JSON.parse(relay.toPhone[relay.toPhone.length - 1]),
+    phoneIdentity,
+    1_700_000_000_000,
+  );
+  const channel = createPhoneChannel(completed);
+  await session.handleRelayFrame(JSON.stringify(completed.clientAuth));
+  await session.settle();
+  await session.handleRelayFrame(JSON.stringify(buildResumeState(completed, 0)));
+  await session.settle();
+
+  const before = relay.toPhone.length;
+  const envelope = await channel.encryptText(JSON.stringify({ id: 11, method: "thread/list", params: {} }));
+  await session.handleRelayFrame(JSON.stringify(envelope));
+  await session.settle();
+  expect(codex.sent.length).toBe(1);
+  codex.emit(JSON.stringify({
+    id: 11,
+    result: { data: [{ id: "t-1", title: "Refactor" }, { id: "t-2", title: "Review" }] },
+  }));
+  await session.settle();
+
+  const reply = JSON.parse((await channel.decryptEnvelope(JSON.parse(relay.toPhone[relay.toPhone.length - 1]))).payloadText);
+  expect(reply.id).toBe(11);
+  expect(reply.result.data[0].runtimeSettings.model).toBe("gpt-5");
+  expect(reply.result.data[0].runtimeSettings.serviceTier).toBe("priority");
+  expect(reply.result.data[0].serviceTier).toBe("fast");
+  expect(reply.result.data[0].model).toBe("gpt-5");
+  expect(reply.result.data[1].runtimeSettings).toBe(undefined);
+  expect(relay.toPhone.length).toBe(before + 1);
 });
