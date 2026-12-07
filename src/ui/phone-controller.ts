@@ -43,6 +43,7 @@ import {
   supportsPlanCollaborationMode,
   type PhoneModelOption,
 } from "./phone-models";
+import { decodeFileMatches, rankFileMatches, type PhoneFileMatch } from "./phone-files";
 import {
   decodePlugins,
   decodeSkills,
@@ -190,6 +191,11 @@ export interface PhoneUiController {
   skills(cwds?: string[], forceReload?: boolean): Promise<PhoneSkill[]>;
   /** `plugin/list`, narrowed to the plugins that can be mentioned. */
   plugins(cwds?: string[], forceReload?: boolean): Promise<PhonePlugin[]>;
+  /**
+   * `fuzzyFileSearch` for the composer's `@` panel. The original asks the Mac
+   * for paths under the task's checkout, so the phone never walks the disk.
+   */
+  fileMatches(roots: string[], query: string, cancellationToken?: string | null): Promise<PhoneFileMatch[]>;
   /**
    * Preview and apply a reverse patch for a turn's diff. The bridge does the
    * git work; the phone only decides which diff and asks twice.
@@ -648,6 +654,29 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const decoded = decodePlugins(value);
       if (decoded === null) throw new Error("plugin/list response missing marketplaces");
       return mentionablePlugins(decoded);
+    },
+    fileMatches: async (roots: string[], query: string, cancellationToken?: string | null) => {
+      const current = requireSession("Searching files");
+      const normalizedRoots = roots.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+      const trimmed = query.trim();
+      // The runtime rejects an empty query, and the original returns before asking.
+      if (!trimmed || !normalizedRoots.length) return [];
+      const params: Record<string, JsonValue> = {
+        query: trimmed,
+        roots: normalizedRoots as unknown as JsonValue,
+      };
+      if (cancellationToken) params.cancellationToken = cancellationToken;
+      else params.cancellationToken = null;
+      const value = (await current.rpc.request(
+        "fuzzyFileSearch",
+        params as unknown as JsonValue
+      )) as JsonValue;
+      if (!isJsonObject(value) || !("files" in value)) {
+        // The original refuses to guess: no `result.files` means the runtime is
+        // not answering this method, so the panel closes instead of listing junk.
+        throw new Error("fuzzyFileSearch response missing result.files");
+      }
+      return rankFileMatches(decodeFileMatches(value, normalizedRoots[0] ?? ""));
     },
     readWorkspaceFile: async (path: string, cwd: string, memo) => {
       const current = requireSession("Opening the file");

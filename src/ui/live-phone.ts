@@ -150,6 +150,11 @@ export function previewPhoneController(): PhoneUiController {
     planModeSupported: async () => true,
     skills: async () => [],
     plugins: async () => [],
+    fileMatches: async (_roots, query) =>
+      [
+        { root: "/repo", absolutePath: "/repo/src/ui/live-phone.ts", path: "src/ui/live-phone.ts", fileName: "live-phone.ts", score: 120, indices: [] },
+        { root: "/repo", absolutePath: "/repo/src/ui/phone-controller.ts", path: "src/ui/phone-controller.ts", fileName: "phone-controller.ts", score: 90, indices: [] },
+      ].filter((match) => !query || match.path.includes(query)),
     modelOptions: async () => [{ id: "gpt-5.4", model: "gpt-5.4", displayName: "GPT-5.4", description: "", isDefault: true, supportsFastMode: true, supportedEfforts: ["low", "medium", "high"], defaultEffort: "medium" }],
     threadModel: async (threadId) => {
       const model = createThreadModel(threadId);

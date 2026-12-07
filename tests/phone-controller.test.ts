@@ -867,3 +867,44 @@ test("a permission change walks the spellings until the Mac accepts one", async 
   controller.stop();
   bridge.stop();
 });
+
+test("file mentions ask the Mac for paths under the task checkout", async () => {
+  const seen: Array<Record<string, JsonValue>> = [];
+  const { bridge, controller } = await rig({
+    extraHandlers: [
+      (request, context) => {
+        if (request.method !== "fuzzyFileSearch") return false;
+        seen.push((request.params ?? {}) as Record<string, JsonValue>);
+        context.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              files: [
+                { root: "/repo", path: "src/ui/a.ts", fileName: "a.ts", score: 10, indices: [] },
+                { root: "/repo", path: "src/a.ts", fileName: "a.ts", score: 40, indices: [] },
+              ],
+            },
+          })
+        );
+        return true;
+      },
+    ],
+  });
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  await waitFor(() => controller.snapshot().state === "encrypted");
+
+  // An empty query asks nothing at all, like the original composer.
+  expect(await controller.fileMatches(["/repo"], "   ")).toEqual([]);
+  expect(seen.length).toBe(0);
+
+  const matches = await controller.fileMatches(["/repo"], "a");
+  expect(matches.map((match) => match.path)).toEqual(["src/a.ts", "src/ui/a.ts"]);
+  expect(seen[0]?.query).toBe("a");
+  expect(seen[0]?.roots).toEqual(["/repo"]);
+  // The original always sends the field, null when it has no token to cancel.
+  expect(seen[0]?.cancellationToken).toBe(null);
+
+  controller.stop();
+  bridge.stop();
+});

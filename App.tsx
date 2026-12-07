@@ -60,6 +60,13 @@ import {
   type PhonePlugin,
   type PhoneSkill,
 } from "./src/ui/phone-mentions";
+import {
+  fileMatchDetail,
+  fileMatchLabel,
+  fileQueryFor,
+  insertFileMention,
+  type PhoneFileMatch,
+} from "./src/ui/phone-files";
 import { ACCESS_MODE_OPTIONS, accessModeLabel, type PhoneAccessMode } from "./src/ui/phone-access";
 import { rateLimitRowSummary } from "./src/ui/phone-usage";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
@@ -285,6 +292,7 @@ function App() {
   const phoneSkills = signal<PhoneSkill[]>([]);
   const phonePlugins = signal<PhonePlugin[]>([]);
   const phoneMentionQuery = signal("");
+  const phoneFileMatches = signal<PhoneFileMatch[]>([]);
   const phoneFile = signal<{ header: string; text: string; footer: string; path: string } | null>(null);
   const phoneFileMemos = new Map<string, { ifByteLength: number; ifMtimeMs?: number }>();
   const phoneImageView = signal<{ path: string; caption: string; dataUrl: string } | null>(null);
@@ -1039,6 +1047,41 @@ function App() {
   function insertPhoneMention(token: string): void {
     const current = phonePrompt().trimEnd();
     phonePrompt.set(current ? `${current} ${token}` : token);
+    phoneMentionQuery.set("");
+    phoneFileMatches.set([]);
+  }
+
+  /**
+   * The `@` file panel. The Mac does the walking (`fuzzyFileSearch` scoped to the
+   * task's checkout) so the phone never touches the disk; an empty query asks
+   * nothing, which keeps the panel shut until there is something to match.
+   */
+  async function searchPhoneFiles(draft: string): Promise<void> {
+    const query = fileQueryFor(draft);
+    const active = phone();
+    if (!active || !query) {
+      phoneFileMatches.set([]);
+      return;
+    }
+    const root = modelThreadCwd(phoneSelected()?.id ?? "");
+    if (!root) {
+      phoneFileMatches.set([]);
+      return;
+    }
+    try {
+      phoneFileMatches.set(await active.fileMatches([root], query));
+    } catch (error) {
+      phoneFileMatches.set([]);
+      phoneNotice.set(
+        `File search unavailable: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+  }
+
+  /** Replaces the trailing `@token` with the chosen path. */
+  function attachPhoneFile(match: PhoneFileMatch): void {
+    phonePrompt.set(insertFileMention(phonePrompt(), match.path));
+    phoneFileMatches.set([]);
     phoneMentionQuery.set("");
   }
 
@@ -2064,14 +2107,28 @@ function App() {
                         ))}
                       </View>
                     ) : null}
+                    {phoneFileMatches().length ? (
+                      <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
+                        {phoneFileMatches().map((match) => (
+                          <ActionButton
+                            label={`${fileMatchLabel(match)} · ${fileMatchDetail(match)}`}
+                            onPress={() => attachPhoneFile(match)}
+                            disabled={busy()}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
                   </View>
                   <Editor
                     value={phonePrompt()}
                     language="plaintext"
                     lineNumbers={false}
                     softWrap={true}
-                    placeholder="Ask Codex to do something… (@skill, @plugin)"
-                    onChange={(event: { value: string }) => phonePrompt.set(event.value)}
+                    placeholder="Ask Codex to do something… (@skill, @plugin, @src/file.ts)"
+                    onChange={(event: { value: string }) => {
+                      phonePrompt.set(event.value);
+                      void searchPhoneFiles(event.value);
+                    }}
                   />
                   <View class="flex-row gap-2">
                     <ActionButton label="Send to Codex" onPress={() => void sendPhonePrompt()} disabled={busy()} />
