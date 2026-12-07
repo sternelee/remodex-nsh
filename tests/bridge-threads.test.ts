@@ -100,18 +100,23 @@ test("thread rename accepts the spellings the original bridge did", async () => 
   expect(error.data.errorCode).toBe("missing_thread_name");
 });
 
-test("account actions never leak the auth URL to the phone", async () => {
+test("account actions stay local and leave the sign-in start to Codex", async () => {
   const { calls, request } = recorder();
   const action = createAccountActions({ request });
-  const started = (await action("account/login/start", {})) as { started: boolean; loginId: string | null };
-  expect(started.started).toBe(true);
-  expect(started.loginId).toBe("login_1");
-  expect(JSON.stringify(started).includes("auth/secret")).toBe(false);
+  // `account/login/start` is forwarded untouched, because the phone opens the URL
+  // Codex returns (`CodexService+Account.swift:268`); it is not an account action.
+  let unsupported = "";
+  try {
+    await action("account/login/start", {});
+  } catch (error) {
+    unsupported = (error as { errorCode?: string }).errorCode ?? "";
+  }
+  expect(unsupported).toBe("account_action_unknown");
   const cancelled = (await action("account/login/cancel", {})) as unknown as { cancelled: boolean };
   expect(cancelled.cancelled).toBe(true);
   const loggedOut = (await action("account/logout", {})) as unknown as { loggedOut: boolean };
   expect(loggedOut.loggedOut).toBe(true);
-  expect(calls.length).toBe(3);
+  expect(calls.length).toBe(2);
 });
 
 function request(method: string, params: JsonObject = {}): BridgeRpcRequest {

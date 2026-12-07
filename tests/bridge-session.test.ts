@@ -18,6 +18,7 @@ import { createGitOperations } from "../src/bridge/git";
 import { createThreadRuntimeSettingsStore } from "../src/bridge/runtime-settings";
 import { createThreadProvenanceEnricher, createWorktreeOriginEnricher } from "../src/bridge/thread-meta";
 import { createGitHandler } from "../src/bridge/local-handlers";
+import { createPendingAuthLoginStore } from "../src/bridge/pending-login";
 
 interface CapturedRelay {
   /** Frames the bridge wrote towards the phone. */
@@ -492,4 +493,96 @@ test("the bridge annotates thread rows with provenance and worktree origin befor
   expect(reply.result.data[0].worktreeOriginPath).toBe("/work/repo");
   expect(reply.result.data[1].forkedFromId).toBe(undefined);
   expect(reply.result.data[1].worktreeOriginPath).toBe(undefined);
+});
+
+test("a sign-in in flight reaches account status and clears when the flow settles", async () => {
+  const macIdentity = (await generateDeviceIdentity("dev_mac_login")).identity;
+  const phoneIdentity = (await generateDeviceIdentity("dev_phone_login")).identity;
+  const relay = captureRelay();
+  const codex = fakeCodex();
+  const pendingLogin = createPendingAuthLoginStore({ now: () => 1_700_000_000_000 });
+
+  const session = createBridgeSession({
+    sessionId: "sess-login",
+    relayUrl: "wss://relay.example.com",
+    displayName: "Mac",
+    identity: macIdentity,
+    codex: codex.io,
+    connector: relay.connector,
+    pendingLogin,
+    // An account that needs a token is what makes `pending_login` visible.
+    account: {
+      readStatus: () =>
+        Promise.resolve({
+          status: pendingLogin.isInFlight() ? "pending_login" : "expired",
+          loginInFlight: pendingLogin.isInFlight(),
+          requiresOpenaiAuth: true,
+        }),
+    },
+    now: () => 1_700_000_000_000,
+    bridgeVersion: "4.0.0",
+  });
+  session.start();
+  const pairing = JSON.parse(session.pairingPayloadText()) as PairingPayload;
+  const pending = await startPhoneHandshake({
+    pairing,
+    identity: phoneIdentity,
+    phoneDeviceId: phoneIdentity.deviceId,
+    now: 1_700_000_000_000,
+  });
+  await session.handleRelayFrame(JSON.stringify(pending.clientHello));
+  await session.settle();
+  const completed = await finishPhoneHandshake(
+    pending,
+    JSON.parse(relay.toPhone[relay.toPhone.length - 1]),
+    phoneIdentity,
+    1_700_000_000_000,
+  );
+  const channel = createPhoneChannel(completed);
+  await session.handleRelayFrame(JSON.stringify(completed.clientAuth));
+  await session.settle();
+  await session.handleRelayFrame(JSON.stringify(buildResumeState(completed, 0)));
+  await session.settle();
+
+  const readStatus = async (): Promise<Record<string, unknown>> => {
+    const before = relay.toPhone.length;
+    await session.handleRelayFrame(JSON.stringify(await channel.encryptText(
+      JSON.stringify({ id: 41, method: "account/status/read", params: {} }),
+    )));
+    await session.settle();
+    const reply = JSON.parse(
+      (await channel.decryptEnvelope(JSON.parse(relay.toPhone[relay.toPhone.length - 1]))).payloadText,
+    );
+    expect(relay.toPhone.length).toBe(before + 1);
+    return reply.result as Record<string, unknown>;
+  };
+
+  // Codex answers the start itself; the bridge only watches that reply.
+  await session.handleRelayFrame(JSON.stringify(await channel.encryptText(
+    JSON.stringify({ id: 40, method: "account/login/start", params: { type: "chatgpt" } }),
+  )));
+  await session.settle();
+  codex.emit(JSON.stringify({
+    id: 40,
+    result: { loginId: "login_1", authUrl: "https://auth/secret" },
+  }));
+  await session.settle();
+  expect(pendingLogin.isInFlight()).toBe(true);
+
+  const inFlight = await readStatus();
+  expect(inFlight.status).toBe("pending_login");
+  expect(inFlight.loginInFlight).toBe(true);
+
+  // The completion notification settles it, so the next read is a plain status.
+  codex.emit(JSON.stringify({
+    method: "account/login/completed",
+    params: { loginId: "login_1", success: true },
+  }));
+  await session.settle();
+  expect(pendingLogin.isInFlight()).toBe(false);
+  const settled = await readStatus();
+  expect(settled.status).toBe("expired");
+  expect(settled.loginInFlight).toBe(false);
+
+  session.stop();
 });

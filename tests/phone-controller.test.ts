@@ -1130,3 +1130,105 @@ test("a denied auto-approval review can be retried exactly once", async () => {
   controller.stop();
   bridge.stop();
 });
+
+test("a ChatGPT sign-in is started, resumed and completed through the bridge", async () => {
+  const { bridge, codex, controller, store } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  // Codex answers the start itself; the phone needs the link straight from it.
+  const started = controller.startGptLogin();
+  await waitFor(() => codex.sent.length > 0);
+  const startRequest = codex.lastRequest();
+  expect(startRequest.method).toBe("account/login/start");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: startRequest.id,
+    result: { loginId: "login_1", authUrl: "https://auth/secret" },
+  });
+  const login = await started;
+  expect(login.loginId).toBe("login_1");
+  expect(login.authUrl).toBe("https://auth/secret");
+  // The bridge watched that reply, so the status can report the sign-in.
+  expect(await controller.accountLines()).not.toBe(null);
+  expect(controller.pendingGptLogin()?.loginId).toBe("login_1");
+
+  // A second start before the deadline reuses the login instead of a new tab.
+  const before = codex.sent.length;
+  const again = await controller.startGptLogin();
+  expect(again.loginId).toBe("login_1");
+  expect(codex.sent.length).toBe(before);
+
+  // The call-back goes to Codex, which is the side that can exchange the code.
+  const completing = controller.completeGptLogin("phodex://auth/gpt/callback?code=abc");
+  await waitFor(() => codex.lastRequest().method === "account/login/complete");
+  const complete = codex.lastRequest() as {
+    id: string;
+    method: string;
+    params: { loginId: string; callbackUrl: string };
+  };
+  expect(complete.params.loginId).toBe("login_1");
+  expect(complete.params.callbackUrl).toBe("phodex://auth/gpt/callback?code=abc");
+  codex.deliver({ jsonrpc: "2.0", id: complete.id, result: { success: true } });
+  await completing;
+
+  expect(controller.pendingGptLogin()).toBe(null);
+  // The login was per Mac, so the profile no longer carries it either.
+  expect(store.current()?.pendingLogin ?? null).toBe(null);
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("a link that is not a sign-in call-back is left to the task router", async () => {
+  const { bridge, codex, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  const started = controller.startGptLogin();
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { loginId: "login_1", authUrl: "https://auth/secret" },
+  });
+  await started;
+
+  expect(await controller.receiveGptLoginCallback("phodex://thread/thread_1")).toBe(false);
+  expect(controller.pendingGptLogin()?.loginId).toBe("login_1");
+
+  const completing = controller.receiveGptLoginCallback("phodex://auth/gpt/callback?code=abc");
+  await waitFor(() => codex.lastRequest().method === "account/login/complete");
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { success: true } });
+  expect(await completing).toBe(true);
+  expect(controller.pendingGptLogin()).toBe(null);
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("cancelling a sign-in clears it here and on the Mac", async () => {
+  const { bridge, codex, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  const started = controller.startGptLogin();
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { loginId: "login_1", authUrl: "https://auth/secret" },
+  });
+  await started;
+
+  const cancelling = controller.cancelGptLogin();
+  await waitFor(() => codex.lastRequest().method === "account/login/cancel");
+  const cancel = JSON.parse(codex.sent[codex.sent.length - 1]) as {
+    id: string;
+    params: { loginId: string };
+  };
+  expect(cancel.params.loginId).toBe("login_1");
+  codex.deliver({ jsonrpc: "2.0", id: cancel.id, result: {} });
+  await cancelling;
+  expect(controller.pendingGptLogin()).toBe(null);
+
+  controller.stop();
+  bridge.stop();
+});

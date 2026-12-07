@@ -12,6 +12,7 @@ import { homedir } from "os";
 
 import { createLiveMirror } from "./live-mirror";
 import { createAccountActions, createThreadHandler, createThreadOperations } from "./threads";
+import { createPendingAuthLoginStore } from "./pending-login";
 import { createActivityFollowList } from "./activity";
 import { TERMINAL_OUTPUT_METHOD, createTerminalHandler, createTerminalOperations } from "./terminal";
 import { createLaunchAgentOperations } from "./launch-agent";
@@ -66,7 +67,7 @@ import { composeSanitizedAuthStatusFromSettledResults } from "./account";
 import { createThreadRuntimeSettingsStore, observeThreadSettingsNotification } from "./runtime-settings";
 import { BRIDGE_VERSION } from "./session";
 import type { JsonValue } from "../core/json";
-import { parseJsonObject } from "../core/json";
+import { asTrimmedString, parseJsonObject } from "../core/json";
 import { generateDeviceIdentity, importIdentity } from "../secure/keys";
 import type { IdentityWithKey, StoredKeyPair } from "../secure/keys";
 import { MemoryTrustedPhoneStore } from "../secure/mac";
@@ -845,6 +846,10 @@ export async function startDesktopBridge(options: {
   const rolloutFs = createNshRolloutFileSystem(joinPath(homeDir, ".codex", "sessions"));
   const refs: { session: BridgeSession | null } = { session: null };
 
+  // The sign-in Codex has in flight: written by `account/login/start`, cleared by
+  // a completed/cancelled flow, and read by the account status and the open call.
+  const pendingLogin = createPendingAuthLoginStore({ now });
+
   // Both the phone and the local window read this same sanitized shape.
   const account = {
     async readStatus(): Promise<unknown> {
@@ -862,13 +867,33 @@ export async function startDesktopBridge(options: {
           authStatusResult: authStatusResult.status === "fulfilled"
             ? { status: "fulfilled", value: authStatusResult.value }
             : { status: "rejected", reason: authStatusResult.reason },
+          // A sign-in the phone started keeps the account out of `needsReauth`.
+          loginInFlight: pendingLogin.isInFlight(),
           bridgeVersionInfo: { bridgeVersion: BRIDGE_VERSION },
           transportMode: "app-server",
-          hostPlatform: "macos",
+          hostPlatform: process.platform,
         });
       } catch {
         return null;
       }
+    },
+    // The browser sign-in opens on this Mac, like the original bridge's `open`.
+    async openLoginOnMac(params: JsonObject): Promise<JsonValue> {
+      if (process.platform !== "darwin") {
+        throw Object.assign(
+          new Error("Opening ChatGPT sign-in on the bridge is only supported on macOS."),
+          { errorCode: "unsupported_platform" }
+        );
+      }
+      const authUrl = asTrimmedString(params.authUrl) || asTrimmedString(params.auth_url) || pendingLogin.url();
+      if (!authUrl) {
+        throw Object.assign(
+          new Error("No pending ChatGPT sign-in URL is available on this bridge."),
+          { errorCode: "missing_auth_url" }
+        );
+      }
+      await process.run("open", [authUrl]);
+      return { success: true, openedOnMac: true };
     },
   };
 
@@ -1003,7 +1028,8 @@ export async function startDesktopBridge(options: {
     threads: createThreadOperations({ request: threadRequest }),
     accountAction: createAccountActions({
       request: threadRequest,
-      openOnMac: async () => ({ opened: false, reason: "Open the Codex app on this Mac to finish signing in." }),
+      pendingLogin,
+      openOnMac: (params) => account.openLoginOnMac(params),
     }),
     preferences: {
       read: async () => preferencesSnapshot,
@@ -1082,6 +1108,7 @@ export async function startDesktopBridge(options: {
       observeThreadSettingsNotification(runtimeSettings, raw);
     },
     account,
+    pendingLogin,
     readThreadSettings: (threadId) => runtimeSettings.get(threadId),
     // Mutations for a thread mid-handoff are refused, like the original bridge.
     isThreadHandoffInProgress: (threadId) => desktopHandoff.isThreadHandoffInProgress(threadId),

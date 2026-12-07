@@ -28,6 +28,7 @@ import type { JsonValue } from "../core/json";
 /** Bridge release version reported to the phone and used for compatibility gates. */
 export const BRIDGE_VERSION = "4.0.0";
 import type { BridgeHandler } from "./router";
+import type { PendingAuthLoginStore } from "./pending-login";
 import { enrichThreadRows } from "./runtime-settings";
 import { isThreadRowMethod } from "./thread-meta";
 import type { ThreadProvenanceEnricher, WorktreeOriginEnricher } from "./thread-meta";
@@ -71,6 +72,8 @@ export interface BridgeSessionOptions {
   notificationSecret?: string;
   /** Observes every frame Codex produces, before it is relayed (push tracking). */
   onCodexOutbound?: (raw: string) => void;
+  /** Remembers the ChatGPT sign-in in flight so the account status can report it. */
+  pendingLogin?: PendingAuthLoginStore;
   /** Device id and identity key of the phone the relay may resolve this session for. */
   trustedPhoneDeviceId?: string;
   trustedPhonePublicKey?: string;
@@ -452,6 +455,13 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
         ? undefined
         : forwardedMethods.get(String(responseId));
       if (method) forwardedMethods.delete(String(responseId));
+      // A start/cancel/logout reply is the only place Codex tells us whether a
+      // sign-in is on, so the store reads it before the frame leaves the bridge.
+      try {
+        options.pendingLogin?.observe(normalized, method);
+      } catch {
+        // Bookkeeping must never cost the phone its reply.
+      }
       const enriched = method && options.readThreadSettings
         ? enrichThreadRows(method, normalized, options.readThreadSettings)
         : normalized;
@@ -474,6 +484,12 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
       activityDelivery.ingest(activityProjector.observe(request));
     } catch {
       // Projection is a convenience: never lose the frame because of it.
+    }
+    try {
+      // `account/login/completed` and `account/updated` settle a pending sign-in.
+      options.pendingLogin?.observe(request);
+    } catch {
+      // Same rule as above: the notification still reaches the phone.
     }
     await sendToPhone(fitRelayPayload(raw));
   }

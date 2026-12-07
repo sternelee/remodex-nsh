@@ -13,6 +13,7 @@ import { createTextProfileStore } from "../client/profile";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
 import type { PhoneGoalUpdate } from "./phone-goal";
+import type { PendingGptLogin } from "./phone-login";
 
 export const PHONE_PREVIEW_NOTICE =
   "This build has no relay or Codex capabilities, so the phone view is a preview; pair it from a desktop build to control a Mac.";
@@ -61,6 +62,14 @@ export async function createLivePhoneController(): Promise<LivePhoneSetup> {
 /** Deterministic controller used by previews and headless UI tests. */
 export function previewPhoneController(): PhoneUiController {
   let linked = false;
+  // The preview keeps its sign-in in memory, so the flow is visible without a Mac.
+  const PREVIEW_LOGIN: PendingGptLogin = {
+    loginId: "preview-login",
+    authUrl: "https://chatgpt.com/auth/login?preview=1",
+    startedAt: 0,
+    expiresAt: null,
+  };
+  let previewLogin: PendingGptLogin | null = null;
   let snapshot: PhoneUiSnapshot = {
     state: "idle",
     displayName: "Studio Mac (preview)",
@@ -255,6 +264,27 @@ export function previewPhoneController(): PhoneUiController {
     clearThreadGoal: async () => true,
     approveGuardianRetry: async () => undefined,
     guardianReview: () => null,
+    startGptLogin: async () => {
+      linked = true;
+      previewLogin = PREVIEW_LOGIN;
+      return PREVIEW_LOGIN;
+    },
+    startGptLoginOnMac: async () => {
+      linked = true;
+      previewLogin = PREVIEW_LOGIN;
+      return PREVIEW_LOGIN;
+    },
+    cancelGptLogin: async () => {
+      previewLogin = null;
+    },
+    completeGptLogin: async () => {
+      // The preview has no Codex to exchange the call-back, so it just signs in.
+      linked = true;
+      previewLogin = null;
+    },
+    receiveGptLoginCallback: async () => false,
+    pendingGptLogin: () => previewLogin,
+    pendingGptLoginCallback: () => null,
     lastAccountAlerts: () => [],
     accountRevision: () => 0,
     takeReplacedThread: () => null,

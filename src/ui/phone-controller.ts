@@ -46,6 +46,19 @@ import {
 } from "./phone-models";
 import { decodeFileMatches, rankFileMatches, type PhoneFileMatch } from "./phone-files";
 import {
+  currentCallback,
+  currentLogin,
+  decodeLoginStart,
+  isExpectedLoginCallback,
+  loginCallbackScheme,
+  loginCallbackFrom,
+  loginCompleteParams,
+  loginStartParams,
+  type GptLoginCallback,
+  type GptLoginStart,
+  type PendingGptLogin,
+} from "./phone-login";
+import {
   GUARDIAN_RETRY_EXPIRED_REASON,
   GUARDIAN_RETRY_UNREACHABLE_REASON,
   GuardianRetryTokens,
@@ -278,6 +291,29 @@ export interface PhoneUiController {
   lastAccountAlerts(): string[];
   /** Bumped whenever the Mac reports an account change worth re-reading. */
   accountRevision(): number;
+  /**
+   * `account/login/start`: reuses the login still in flight, otherwise asks the
+   * Mac for a new one. Returns the sign-in URL the phone can open itself.
+   */
+  startGptLogin(): Promise<GptLoginStart>;
+  /** Starts (or resumes) the login, then asks the Mac to open its browser. */
+  startGptLoginOnMac(): Promise<GptLoginStart>;
+  /** `account/login/cancel`, plus forgetting the local login state. */
+  cancelGptLogin(): Promise<void>;
+  /**
+   * Takes the browser's call-back (`phodex://auth/gpt/callback?code=…`) and
+   * sends it to Codex as `account/login/complete`.
+   */
+  completeGptLogin(callbackUrl: string): Promise<void>;
+  /**
+   * Routes a link the system opened the app with: a sign-in call-back completes
+   * the login (true), anything else is left to the task deep-link handler.
+   */
+  receiveGptLoginCallback(url: string): Promise<boolean>;
+  /** The login this phone started, still valid for its own deadline. */
+  pendingGptLogin(): PendingGptLogin | null;
+  /** The call-back captured for that login, valid for ten minutes. */
+  pendingGptLoginCallback(): GptLoginCallback | null;
   /** A thread the runtime replaced (`thread/replaced`), once, so the screen re-reads it. */
   takeReplacedThread(): string | null;
   /**
@@ -373,6 +409,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   /** `null` until `collaborationMode/list` has answered once. */
   let planSupport: boolean | null = null;
   const accountAlerts: string[] = [];
+  // The ChatGPT sign-in this phone is driving: the login Codex started and the
+  // browser call-back once it comes back. Both settle together.
+  let pendingLogin: PendingGptLogin | null = null;
+  let pendingCallback: GptLoginCallback | null = null;
   const replacedThreads = new Set<string>();
   // Activity frames are per-follow and bounded, so a long task list stays cheap.
   const activityMirror = createActivityMirror();
@@ -504,16 +544,33 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       // A failed sign-in is the one account event worth interrupting for; a
       // success only needs a re-read, which the revision counter triggers.
       const success = params.success === true;
-      if (!success) {
+      const completedId = asTrimmedString(params.loginId) || asTrimmedString(params.login_id);
+      // Codex names the login that finished; a different one is not ours to drop.
+      const ours = !completedId || !pendingLogin || completedId === pendingLogin.loginId;
+      if (!success && ours) {
         const message = asTrimmedString(params.error) || asTrimmedString(params.message) || "ChatGPT sign-in did not complete.";
         accountAlerts.unshift(message);
         if (accountAlerts.length > 5) accountAlerts.pop();
       } else {
         accountAlerts.length = 0;
       }
+      // Only the login that finished is dropped; another phone's flow stays put.
+      if (ours && pendingLogin) {
+        pendingLogin = null;
+        pendingCallback = null;
+        void persistLoginState();
+      }
       accountVersion += 1;
     }
-    if (method === "account/updated") accountVersion += 1;
+    if (method === "account/updated") {
+      // The account changed underneath a sign-in in flight, so its id is stale.
+      if (pendingLogin) {
+        pendingLogin = null;
+        pendingCallback = null;
+        void persistLoginState();
+      }
+      accountVersion += 1;
+    }
     if (method === "remodex/activity/updated") {
       // Either an incremental frame or the snapshot that answers a resubscribe.
       const result = activityMirror.ingest(params);
@@ -639,6 +696,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   }
 
   async function rememberMac(pairing: PairingPayload): Promise<void> {
+    // A different Mac starts its own sign-in, so the old one's is not resumed.
+    if (profile.trustedMac && profile.trustedMac.macDeviceId !== pairing.macDeviceId) {
+      pendingLogin = null;
+      pendingCallback = null;
+    }
     profile = {
       ...profile,
       trustedMac: {
@@ -650,7 +712,127 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     await store.save(profile).catch(() => undefined);
   }
 
+  /**
+   * The login state is per Mac, so it is written next to the trusted-Mac record
+   * and dropped when the phone pairs with a different one.
+   */
+  async function persistLoginState(): Promise<void> {
+    const macDeviceId = profile.trustedMac?.macDeviceId ?? "";
+    const login = currentLogin(pendingLogin, now());
+    profile = {
+      ...profile,
+      ...(login && macDeviceId
+        ? {
+            pendingLogin: {
+              macDeviceId,
+              loginId: login.loginId,
+              authUrl: login.authUrl,
+              startedAt: login.startedAt,
+              expiresAt: login.expiresAt,
+            },
+          }
+        : { pendingLogin: undefined }),
+      ...(pendingCallback && macDeviceId
+        ? {
+            pendingLoginCallback: {
+              macDeviceId,
+              loginId: pendingCallback.loginId,
+              callbackUrl: pendingCallback.callbackUrl,
+              createdAt: pendingCallback.createdAt,
+            },
+          }
+        : { pendingLoginCallback: undefined }),
+    };
+    await store.save(profile).catch(() => undefined);
+  }
+
+  /** Restores a sign-in that was still valid when the phone last stopped. */
+  function restoreLoginState(): void {
+    const macDeviceId = profile.trustedMac?.macDeviceId ?? "";
+    const stored = profile.pendingLogin;
+    if (stored && macDeviceId && stored.macDeviceId === macDeviceId) {
+      pendingLogin = currentLogin(
+        {
+          loginId: stored.loginId,
+          authUrl: stored.authUrl,
+          startedAt: stored.startedAt,
+          expiresAt: stored.expiresAt,
+        },
+        now()
+      );
+    }
+    const callback = profile.pendingLoginCallback;
+    if (callback && macDeviceId && callback.macDeviceId === macDeviceId) {
+      pendingCallback = currentCallback(
+        {
+          loginId: callback.loginId,
+          callbackUrl: callback.callbackUrl,
+          createdAt: callback.createdAt,
+        },
+        now()
+      );
+    }
+  }
+
+  /**
+   * Starts a ChatGPT login, or resumes the one still inside its deadline, so the
+   * phone never opens a second browser tab for a single sign-in.
+   */
+  async function beginLogin(): Promise<GptLoginStart> {
+    const current = requireSession("Signing in");
+    const held = currentLogin(pendingLogin, now());
+    if (held) {
+      return { loginId: held.loginId, authUrl: held.authUrl, expiresAt: held.expiresAt };
+    }
+    const value = (await current.rpc.request(
+      "account/login/start",
+      loginStartParams() as unknown as JsonValue
+    )) as JsonValue;
+    const started = decodeLoginStart(value);
+    if (!started) throw new Error("The Mac did not return a sign-in link.");
+    pendingLogin = {
+      loginId: started.loginId,
+      authUrl: started.authUrl,
+      startedAt: now(),
+      expiresAt: started.expiresAt,
+    };
+    // A new flow supersedes a call-back the previous one captured.
+    pendingCallback = null;
+    await persistLoginState();
+    accountVersion += 1;
+    publish();
+    return started;
+  }
+
+  /**
+   * Sends a browser call-back to Codex, which is the side that can exchange it.
+   * A failure keeps the call-back so the user can retry without redoing OAuth.
+   */
+  async function interpretCallback(current: PhoneSession, callback: GptLoginCallback): Promise<void> {
+    try {
+      await current.rpc.request(
+        "account/login/complete",
+        loginCompleteParams(callback.loginId, callback.callbackUrl) as unknown as JsonValue
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      accountAlerts.unshift(`ChatGPT sign-in did not complete: ${message}`);
+      if (accountAlerts.length > 5) accountAlerts.pop();
+      accountVersion += 1;
+      publish();
+      throw error instanceof Error ? error : new Error(message);
+    }
+    pendingLogin = null;
+    pendingCallback = null;
+    await persistLoginState();
+    accountAlerts.length = 0;
+    accountVersion += 1;
+    publish();
+  }
+
   async function connect(pairingText?: string): Promise<PhoneConnectResult> {
+    // A sign-in that was still valid when the phone last stopped resumes here.
+    restoreLoginState();
     let pairing: PairingPayload | null = null;
     if (typeof pairingText === "string" && pairingText.trim()) {
       pairing = parsePairingPayload(pairingText.trim());
@@ -707,6 +889,13 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     publish();
     const ok = session.state() === "encrypted";
     if (ok && pairing) await rememberMac(pairing);
+    // A call-back captured while offline is handed to Codex once the link is up;
+    // OAuth codes expire, so a failure just drops it and the user starts again.
+    const waiting = currentCallback(pendingCallback, now());
+    if (ok && waiting && session) {
+      const live = session;
+      void interpretCallback(live, waiting).catch(() => undefined);
+    }
     return {
       ok,
       message: ok
@@ -1268,6 +1457,61 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const current = requireSession("Reading the account");
       return accountRows((await current.accountStatus()) as JsonValue);
     },
+    startGptLogin: () => beginLogin(),
+    startGptLoginOnMac: async () => {
+      const started = await beginLogin();
+      const current = requireSession("Opening the sign-in page");
+      // The Mac opens its own browser; the phone keeps the link as a fallback.
+      await current.rpc.request(
+        "account/login/openOnMac",
+        { authUrl: started.authUrl } as unknown as JsonValue
+      );
+      return started;
+    },
+    cancelGptLogin: async () => {
+      const login = currentLogin(pendingLogin, now());
+      const current = session;
+      if (current && login) {
+        try {
+          await current.rpc.request(
+            "account/login/cancel",
+            { loginId: login.loginId } as unknown as JsonValue
+          );
+        } catch {
+          // The Mac forgetting it is the same outcome as cancelling it here.
+        }
+      }
+      pendingLogin = null;
+      pendingCallback = null;
+      await persistLoginState();
+      accountVersion += 1;
+      publish();
+    },
+    completeGptLogin: async (callbackUrl: string) => {
+      const current = requireSession("Finishing the sign-in");
+      const login = currentLogin(pendingLogin, now());
+      if (!login) throw new Error("Start the sign-in before opening the call-back link.");
+      const captured = loginCallbackFrom(callbackUrl, login.loginId, now(), loginCallbackScheme());
+      if (!captured.ok) throw new Error(captured.reason);
+      pendingCallback = captured.callback;
+      await persistLoginState();
+      await interpretCallback(current, captured.callback);
+    },
+    receiveGptLoginCallback: async (url: string) => {
+      // A link this app was opened with might be a task, so only a real
+      // sign-in call-back is claimed; the rest falls through to the deep link.
+      const login = currentLogin(pendingLogin, now());
+      if (!login || !isExpectedLoginCallback(url, loginCallbackScheme())) return false;
+      const captured = loginCallbackFrom(url, login.loginId, now(), loginCallbackScheme());
+      if (!captured.ok) return false;
+      pendingCallback = captured.callback;
+      await persistLoginState();
+      // Offline, the call-back waits here until the Mac is reachable again.
+      if (session) await interpretCallback(session, captured.callback);
+      return true;
+    },
+    pendingGptLogin: () => currentLogin(pendingLogin, now()),
+    pendingGptLoginCallback: () => currentCallback(pendingCallback, now()),
     lastAccountAlerts: () => [...accountAlerts],
     accountRevision: () => accountVersion,
     takeReplacedThread: () => {

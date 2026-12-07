@@ -1,4 +1,4 @@
-import { Clipboard, Image, Picker, Scroll, Text, View, effect, mount, platform, signal } from "nsh";
+import { Clipboard, Image, Picker, Scroll, Text, UrlScheme, View, effect, mount, openUrl, platform, signal } from "nsh";
 import { Button, DiffView, Editor, Select, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
@@ -81,6 +81,7 @@ import {
 } from "./src/ui/phone-files";
 import { ACCESS_MODE_OPTIONS, accessModeLabel, type PhoneAccessMode } from "./src/ui/phone-access";
 import { rateLimitRowSummary } from "./src/ui/phone-usage";
+import { threadIdFromLink } from "./src/ui/phone-links";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
 import {
@@ -333,6 +334,11 @@ function App() {
   const phoneAccountRows = signal<DetailRow[]>([]);
   const phoneAccountAlert = signal("");
   let accountRevisionSeen = 0;
+  // Sign-in state: `idle` (nothing started), `pending` (a link is open in a
+  // browser) or `done` (the call-back reached Codex on this visit).
+  const phoneLoginLink = signal("");
+  const phoneLoginState = signal<"idle" | "pending" | "done">("idle");
+  const phoneLoginCallback = signal("");
   const phoneUsageRows = signal<DetailRow[]>([]);
   const phoneNotice = signal<string | null>(null);
   const phoneAnswer = signal("");
@@ -636,7 +642,111 @@ function App() {
     } catch {
       phoneAccountRows.set(accountRows(null).map((row) => ({ ...row, mono: false, tone: "neutral" as const })));
     }
+    // The sign-in link outlives a reconnect, so the panel re-reads it here too.
+    syncPhoneLogin();
     await refreshPhoneUsage();
+  }
+
+  /** Mirrors the controller's sign-in state into the Account panel's signals. */
+  function syncPhoneLogin(): void {
+    const active = phone();
+    const login = active?.pendingGptLogin() ?? null;
+    phoneLoginLink.set(login?.authUrl ?? "");
+    phoneLoginState.set(login ? "pending" : phoneLoginState() === "done" ? "done" : "idle");
+  }
+
+  /** `account/login/start`: the phone opens the browser itself. */
+  async function startPhoneLogin(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      const started = await active.startGptLogin();
+      phoneLoginLink.set(started.authUrl);
+      phoneLoginState.set("pending");
+      phoneNotice.set("Sign-in started. Finish it in the browser.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Asks the Mac to open its own browser on the same link. */
+  async function startPhoneLoginOnMac(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      const started = await active.startGptLoginOnMac();
+      phoneLoginLink.set(started.authUrl);
+      phoneLoginState.set("pending");
+      phoneNotice.set("Codex opened the sign-in page on the Mac.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function cancelPhoneLogin(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      await active.cancelGptLogin();
+      phoneLoginLink.set("");
+      phoneLoginState.set("idle");
+      phoneLoginCallback.set("");
+      phoneNotice.set("Sign-in cancelled.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Hands a pasted `phodex://auth/gpt/callback?code=…` link to Codex. */
+  async function completePhoneLogin(): Promise<void> {
+    const active = phone();
+    const link = phoneLoginCallback().trim();
+    if (!active) return;
+    if (!link) {
+      phoneNotice.set("Paste the browser call-back link first.");
+      return;
+    }
+    busy.set(true);
+    try {
+      await active.completeGptLogin(link);
+      phoneLoginCallback.set("");
+      phoneLoginLink.set("");
+      phoneLoginState.set("done");
+      phoneNotice.set("Signed in.");
+      await refreshPhoneAccount();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Opens the pending sign-in URL in this phone's browser. */
+  async function openPhoneLoginLink(): Promise<void> {
+    const link = phoneLoginLink();
+    if (!link) return;
+    try {
+      const result = await openUrl(link);
+      phoneNotice.set(result.opened ? "Opened the sign-in page." : "No browser took that link.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  async function copyPhoneLoginLink(): Promise<void> {
+    const link = phoneLoginLink();
+    if (!link) return;
+    await Clipboard.writeText(link);
+    phoneNotice.set("Sign-in link copied.");
   }
 
   /** Live activity word for one row, mirrored from the bridge's pushes. */
@@ -1583,6 +1693,48 @@ function App() {
     }
   }
 
+  // A link the system opened the app with: a sign-in call-back finishes the
+  // login, a task link opens that task. Anyone can build such a link, so the id
+  // is only used once the Mac confirms the task exists.
+  effect(() => {
+    let cancelled = false;
+    void (async () => {
+      const active = phone();
+      if (!active) return;
+      const initial = UrlScheme.url();
+      const handle = (url: string): void => {
+        void (async () => {
+          if (cancelled) return;
+          try {
+            if (await active.receiveGptLoginCallback(url)) {
+              phoneLoginLink.set("");
+              phoneLoginCallback.set("");
+              phoneLoginState.set("done");
+              phoneNotice.set("Signed in.");
+              await refreshPhoneAccount();
+              return;
+            }
+          } catch (error) {
+            phoneNotice.set(error instanceof Error ? error.message : String(error));
+            return;
+          }
+          const threadId = threadIdFromLink(url);
+          if (!threadId) return;
+          const known = phoneThreads().find((thread) => thread.id === threadId);
+          screen.set("chats");
+          await openPhoneThread({ id: threadId, title: known?.title ?? threadId });
+        })();
+      };
+      if (initial) handle(initial);
+      const stop = UrlScheme.on("open", (opened) => handle(opened.url));
+      cancelled = false;
+      return () => stop();
+    })();
+    return () => {
+      cancelled = true;
+    };
+  });
+
   effect(() => {
     let cancelled = false;
     void (async () => {
@@ -2523,6 +2675,46 @@ function App() {
           {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (
             <DetailList rows={phoneUsageRows()} />
           ))}
+
+          {card(
+            "Sign in with ChatGPT",
+            phoneLoginState() === "pending"
+              ? "A sign-in link is open. Finish it in the browser, then hand the call-back back here."
+              : "Codex owns the OAuth exchange; this phone only carries the link and the call-back.",
+            (
+              <View class="gap-2">
+                {phoneLoginState() === "pending" && phoneLoginLink() ? (
+                  <Scroll class="max-h-20 rounded-(--radius) border border-border bg-muted p-2">
+                    <Text class="font-mono text-[10px] text-muted-foreground">{phoneLoginLink()}</Text>
+                  </Scroll>
+                ) : null}
+                <View class="flex-row gap-2">
+                  <ActionButton
+                    label={phoneLoginState() === "pending" ? "Open the link here" : "Sign in"}
+                    onPress={() => (phoneLoginState() === "pending" ? void openPhoneLoginLink() : void startPhoneLogin())}
+                    disabled={busy()}
+                  />
+                  <ActionButton label="Sign in on the Mac" onPress={() => void startPhoneLoginOnMac()} disabled={busy()} />
+                </View>
+                {phoneLoginState() === "pending" ? (
+                  <View class="gap-2">
+                    <View class="flex-row gap-2">
+                      <ActionButton label="Copy link" onPress={() => void copyPhoneLoginLink()} disabled={busy()} />
+                      <ActionButton label="Cancel sign-in" onPress={() => void cancelPhoneLogin()} disabled={busy()} />
+                    </View>
+                    <Editor
+                      value={phoneLoginCallback()}
+                      language="plaintext"
+                      lineNumbers={false}
+                      placeholder="phodex://auth/gpt/callback?code=…"
+                      onChange={(event: { value: string }) => phoneLoginCallback.set(event.value)}
+                    />
+                    <ActionButton label="Finish sign-in" onPress={() => void completePhoneLogin()} disabled={busy()} />
+                  </View>
+                ) : null}
+              </View>
+            )
+          )}
 
           <View class="flex-row gap-2">
             <ActionButton label="Refresh account" onPress={() => void refreshPhoneAccount()} disabled={busy()} />

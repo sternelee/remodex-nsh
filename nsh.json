@@ -51,6 +51,9 @@
     "clipboard": true,
     "openUrl": true
   },
+  "schemes": [
+    "phodex"
+  ],
   "dependencies": {
     "remodex-native": {
       "path": "ext/remodex-native"

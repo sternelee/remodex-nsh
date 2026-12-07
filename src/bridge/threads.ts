@@ -7,6 +7,7 @@
 import type { JsonObject, JsonValue } from "../core/json";
 import { asArray, asObject, asTrimmedString, isJsonObject } from "../core/json";
 import type { BridgeHandler, BridgeHandlerContext, BridgeRpcRequest } from "./router";
+import type { PendingAuthLoginStore } from "./pending-login";
 import { createActivityFollowList } from "./activity";
 import type { ActivityFollowList } from "./activity";
 import { buildErrorResponse } from "./router";
@@ -25,9 +26,12 @@ export const THREAD_LOCAL_METHODS = [
   "thread/goal/clear",
 ] as const;
 
+// `account/login/start` is not here on purpose: Codex answers it with the login
+// id *and* the sign-in URL, and the phone needs both to open its own browser
+// (`CodexService+Account.swift:268`). The bridge only watches that reply.
 export const ACCOUNT_LOCAL_METHODS = [
-  "account/login/start",
   "account/login/cancel",
+  "account/login/complete",
   "account/logout",
   "account/login/openOnMac",
 ] as const;
@@ -194,28 +198,45 @@ export function createThreadOperations(options: ThreadOperationsOptions): Thread
   };
 }
 
-/** `account/login/start` etc. stay on the Mac: the phone never sees the token. */
+/**
+ * Codex drives the OAuth flow: it answers `account/login/start` itself (the phone
+ * needs the sign-in URL straight from it), and the bridge watches that reply to
+ * remember which login is in flight. That record is what `account/status/read`
+ * reports as `pending_login`, what `account/login/openOnMac` opens, and what a
+ * completed or cancelled flow clears.
+ */
 export function createAccountActions(options: {
   request: ThreadRequest;
   openOnMac?: (params: JsonObject) => Promise<JsonValue>;
+  pendingLogin?: PendingAuthLoginStore;
 }): (method: string, params: JsonObject) => Promise<JsonValue> {
   return async (method, params) => {
     switch (method) {
-    case "account/login/start": {
-      const result = await options.request("account/login/start", params);
-      const record = isJsonObject(result) ? result : {};
-      // Never forward the raw auth URL token; the phone only needs to know a login started.
-      return {
-        loginId: asTrimmedString(record.loginId) || asTrimmedString(record.id) || null,
-        started: true,
-        openOnMac: Boolean(options.openOnMac),
-      };
-    }
     case "account/login/cancel":
       await options.request("account/login/cancel", params);
+      options.pendingLogin?.clear();
       return { cancelled: true };
+    case "account/login/complete": {
+      // The phone saw the browser call-back (`phodex://auth/gpt/callback?code=…`)
+      // and hands it to Codex, which is the side that can exchange the code.
+      const loginId = asTrimmedString(params.loginId) || asTrimmedString(params.login_id);
+      const callbackUrl =
+        asTrimmedString(params.callbackUrl) || asTrimmedString(params.callback_url);
+      if (!loginId || !callbackUrl) {
+        throw Object.assign(new Error("account/login/complete needs a loginId and a callbackUrl."), {
+          errorCode: "missing_login_callback",
+        });
+      }
+      const result = await options.request("account/login/complete", {
+        loginId,
+        callbackUrl,
+      });
+      options.pendingLogin?.clear();
+      return isJsonObject(result) ? result : { completed: true, loginId };
+    }
     case "account/logout":
       await options.request("account/logout", params);
+      options.pendingLogin?.clear();
       return { loggedOut: true };
     case "account/login/openOnMac":
       if (!options.openOnMac) {

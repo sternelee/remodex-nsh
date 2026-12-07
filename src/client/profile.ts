@@ -12,10 +12,32 @@ export interface TrustedMacRecord {
   displayName: string;
 }
 
+/**
+ * The ChatGPT sign-in this phone started, kept so relaunching mid-flow does not
+ * lose it. It is scoped to one Mac, like the Swift client's per-device keys.
+ */
+export interface StoredPendingLogin {
+  macDeviceId: string;
+  loginId: string;
+  authUrl: string;
+  startedAt: number;
+  expiresAt: number | null;
+}
+
+/** The browser call-back a phone captured and has not handed to Codex yet. */
+export interface StoredLoginCallback {
+  macDeviceId: string;
+  loginId: string;
+  callbackUrl: string;
+  createdAt: number;
+}
+
 export interface PhoneProfile {
   phoneDeviceId: string;
   stored: StoredKeyPair;
   trustedMac?: TrustedMacRecord;
+  pendingLogin?: StoredPendingLogin;
+  pendingLoginCallback?: StoredLoginCallback;
 }
 
 export interface PhoneProfileStore {
@@ -32,7 +54,13 @@ function isStoredKeyPair(value: unknown): value is StoredKeyPair {
 /** Parses a persisted profile, returning null for anything unusable. */
 export function parsePhoneProfile(value: unknown): PhoneProfile | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  const record = value as { phoneDeviceId?: unknown; stored?: unknown; trustedMac?: unknown };
+  const record = value as {
+    phoneDeviceId?: unknown;
+    stored?: unknown;
+    trustedMac?: unknown;
+    pendingLogin?: unknown;
+    pendingLoginCallback?: unknown;
+  };
   if (typeof record.phoneDeviceId !== "string" || !record.phoneDeviceId.trim()) return null;
   if (!isStoredKeyPair(record.stored)) return null;
   const profile: PhoneProfile = { phoneDeviceId: record.phoneDeviceId.trim(), stored: record.stored };
@@ -47,6 +75,57 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
       };
     }
   }
+  const pending = record.pendingLogin;
+  if (pending && typeof pending === "object" && !Array.isArray(pending)) {
+    const login = pending as {
+      macDeviceId?: unknown;
+      loginId?: unknown;
+      authUrl?: unknown;
+      startedAt?: unknown;
+      expiresAt?: unknown;
+    };
+    if (
+      typeof login.macDeviceId === "string" &&
+      typeof login.loginId === "string" &&
+      typeof login.authUrl === "string" &&
+      typeof login.startedAt === "number" &&
+      Number.isFinite(login.startedAt)
+    ) {
+      profile.pendingLogin = {
+        macDeviceId: login.macDeviceId,
+        loginId: login.loginId,
+        authUrl: login.authUrl,
+        startedAt: login.startedAt,
+        expiresAt:
+          typeof login.expiresAt === "number" && Number.isFinite(login.expiresAt)
+            ? login.expiresAt
+            : null,
+      };
+    }
+  }
+  const callback = record.pendingLoginCallback;
+  if (callback && typeof callback === "object" && !Array.isArray(callback)) {
+    const saved = callback as {
+      macDeviceId?: unknown;
+      loginId?: unknown;
+      callbackUrl?: unknown;
+      createdAt?: unknown;
+    };
+    if (
+      typeof saved.macDeviceId === "string" &&
+      typeof saved.loginId === "string" &&
+      typeof saved.callbackUrl === "string" &&
+      typeof saved.createdAt === "number" &&
+      Number.isFinite(saved.createdAt)
+    ) {
+      profile.pendingLoginCallback = {
+        macDeviceId: saved.macDeviceId,
+        loginId: saved.loginId,
+        callbackUrl: saved.callbackUrl,
+        createdAt: saved.createdAt,
+      };
+    }
+  }
   return profile;
 }
 
@@ -56,6 +135,8 @@ export function serializePhoneProfile(profile: PhoneProfile): string {
     phoneDeviceId: profile.phoneDeviceId,
     stored: profile.stored,
     trustedMac: profile.trustedMac ?? null,
+    pendingLogin: profile.pendingLogin ?? null,
+    pendingLoginCallback: profile.pendingLoginCallback ?? null,
   });
 }
 
