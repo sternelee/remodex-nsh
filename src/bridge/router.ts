@@ -9,6 +9,7 @@ import {
   classifyClientDeviceKind,
 } from "./compat";
 import { composeSanitizedAuthStatusFromSettledResults } from "./account";
+import { handoffError, isDesktopHandoffMutation } from "./handoff-guard";
 
 export const BRIDGE_MANAGED_REQUEST_ID_PREFIX = "bridge-managed-";
 export const JSONRPC_INTERNAL_ERROR = -32000;
@@ -248,6 +249,11 @@ export interface BridgeRouterOptions {
   commitThreadSettings?: (threadId: string, settings: AnyRecord) => Promise<unknown>;
   forwardThreadSettingsUpdate?: (threadId: string, settings: AnyRecord) => Promise<unknown>;
   extraHandlers?: BridgeHandler[];
+  /**
+   * Set while a thread is being handed to the desktop app; mutations for that
+   * thread are refused instead of racing the app for its rollout writer.
+   */
+  handoffGuard?: { isThreadHandoffInProgress(threadId: string): boolean };
   onUnhandled?: (raw: string) => void;
   /** Shared initialize controller so the transport can normalize replies. */
   initializeController?: BridgeInitializeController;
@@ -502,11 +508,36 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
       options.onUnhandled?.(raw);
       return "ignored";
     }
+    if (rejectHandoffMutation(request, context)) return "handled";
     for (const handler of handlerChain) {
       if (handler(request, context)) return "handled";
     }
     forward(raw);
     return "forwarded";
+  }
+
+  /**
+   * The original refuses phone mutations for a thread that is mid-handoff so the
+   * desktop app and this bridge never write the same rollout
+   * (`phodex-bridge/src/bridge.js:1450`).
+   */
+  function rejectHandoffMutation(request: BridgeRpcRequest, context: BridgeHandlerContext): boolean {
+    const guard = options.handoffGuard;
+    if (!guard || !isDesktopHandoffMutation(request.method)) return false;
+    const params = isRecord(request.params) ? request.params : {};
+    const threadId =
+      normalizeNonEmptyString(params.threadId) || normalizeNonEmptyString(params.thread_id);
+    if (!threadId || !guard.isThreadHandoffInProgress(threadId)) return false;
+    if (request.id == null) return true;
+    const text = buildErrorResponse(
+      request.id,
+      toBridgeErrorPayload(
+        handoffInProgressError(),
+        "handoff_in_progress"
+      )
+    );
+    void context.send(text);
+    return true;
   }
 
   function normalizeOutbound(parsed: AnyRecord): AnyRecord | null {
@@ -518,3 +549,7 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
 }
 
 export const MINIMUM_IOS_VERSION_EXPORT = MINIMUM_SUPPORTED_IOS_APP_VERSION;
+
+function handoffInProgressError(): Error {
+  return handoffError("handoff_in_progress", "Wait for Desktop handoff to finish before changing this chat.");
+}

@@ -153,7 +153,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (303 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (310 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -176,6 +176,7 @@ and the access picker walks both the modern sandbox object and the legacy
 | account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
 | models | `model/list` is fetched once per connection (forced on demand) and parsed from every field spelling the bridge has shipped; the composer offers only models this Mac lists, hides Fast for a model without the priority tier, and falls back to a model's own default when a stored effort is not supported |
 | access modes | `src/ui/phone-access.ts` maps the iPhone picker's three modes onto the two parameter generations (`approvalPolicy` + `approvalsReviewer`, `sandbox` + `sandboxPolicy`), and `setAccessMode` walks that ladder like `sendRequestWithSandboxFallback`: a Mac that rejects one field gets the next spelling, while `thread not found` or a transport failure stops the retries |
+| desktop handoff | `workspace/continueOnDesktop` releases the thread first — `thread/loaded/list`, `thread/read` (refuses an active run with `handoff_thread_busy`), `thread/unsubscribe`, then polls until Codex drops it (`handoff_writer_release_unsupported` / `handoff_writer_release_failed` otherwise) — before `open -a Codex`; while a handoff runs the router refuses that thread's `turn/*`, `review/start` and mutating `thread/*` requests with `handoff_in_progress` |
 | usage limits | `account/rateLimits/read` (retried with `{}` when the runtime rejects `null`), merged with realtime `account/rateLimits/updated` into keyed buckets; `src/ui/phone-usage.ts` decodes keyed, nested, enveloped and flattened payloads and labels each window by duration (`5h`, `Weekly`) |
 | runtime settings | `thread/settings/update` (forwarded, then committed to the store and mirrored as `remodex/runtimeSettings/updated`); every `thread/list` / `thread/read` / `thread/resume` response is walked once so each row carries `runtimeSettings` plus the legacy flat `model` / `reasoningEffort` / `serviceTier` (`priority` reported back as `fast`), exactly as the original bridge attaches it |
 | git | `status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `branchesWithStatus`, `checkout`, `createBranch`, `remoteUrl`, `log`, `stash`, `stashPop`, `resetToRemote`, `generateCommitMessage`, `generatePullRequestDraft`, `createPullRequest`, `runStackedAction` (+ `git/stackedAction/progress` notifications) |

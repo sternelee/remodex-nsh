@@ -76,6 +76,8 @@ export interface BridgeSessionOptions {
   commitThreadSettings?: ThreadSettingsSink;
   /** Sends the change to Codex first, then persists it. */
   forwardThreadSettingsUpdate?: ThreadSettingsSink;
+  /** True while a thread is between "phone" and "desktop app". */
+  isThreadHandoffInProgress?: (threadId: string) => boolean;
   now?: () => number;
   bridgeVersion?: string;
   startWarm?: boolean;
@@ -190,6 +192,11 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     onCompatibilityWarning: options.onCompatibilityWarning,
     commitThreadSettings: options.commitThreadSettings,
     forwardThreadSettingsUpdate: options.forwardThreadSettingsUpdate,
+    // A thread being handed to the desktop app refuses phone mutations until
+    // the app owns its rollout writer.
+    handoffGuard: {
+      isThreadHandoffInProgress: (threadId) => options.isThreadHandoffInProgress?.(threadId) === true,
+    },
   });
 
   // The relay only hands out this session id to a phone whose device id and

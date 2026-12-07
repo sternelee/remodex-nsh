@@ -30,7 +30,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Project folder picker (`project/*`) and context-window usage from rollout JSONL | `src/bridge/project.ts`, `rollout.ts` | ✅ 14 tests |
 | Bridge session (relay ⇄ E2EE ⇄ Codex, status heartbeat, payload budgeting, stored settings attached to every `thread/list`/`thread/read` row, fork provenance and worktree origin from the rollout head) | `src/bridge/session.ts`, `status.ts`, `relay-budget.ts`, `thread-meta.ts`, `desktop.ts` | ✅ 5 end-to-end tests |
 | Desktop window (pairing, tasks, composer, settings, activity log) | `App.tsx`, `src/ui/*` | ✅ 5 App tests |
-| **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 5 controller tests |
+| **iPhone role**: phone handshake, `initialize`, task list/read, prompts, interrupt, account | `src/client/phone-session.ts`, `src/ui/phone-controller.ts` | ✅ 5 session + 12 controller tests |
 | Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 20 cargo tests + e2e |
 | Phone thread model (event soup → ordered messages, plan, prompts, token usage, diffs) | `src/client/thread-model.ts` | ✅ 6 tests |
 | Phone screens (search, kinds, plan, steer, settings, feed) | `src/ui/phone-views.ts`, `src/ui/phone-controller.ts` | ✅ 8 tests |
@@ -48,7 +48,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **303 passed / 0 failed** across 34 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **310 passed / 0 failed** across 35 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -94,8 +94,8 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 303 passed / 0 failed, 34 files (repeated clean runs) |
-| nsh bundle | `nsh build` | 499 KB JS + 1.3 MB bytecode |
+| nsh test suite | `nsh test` | 310 passed / 0 failed, 35 files (repeated clean runs) |
+| nsh bundle | `nsh build` | 504 KB JS + 1.3 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Byte-level interop with the shipping bridge | `node --experimental-strip-types tools/interop-harness.mjs` | passed |
@@ -180,7 +180,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # iOS Simulator host (verified: builds + connects)
 nsh run --target web
 
-nsh test                # 303 tests, headless, no capabilities needed
+nsh test                # 310 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 10 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787

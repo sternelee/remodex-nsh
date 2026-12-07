@@ -29,6 +29,7 @@ import { createPetOperations } from "./pet";
 import type { PetFileSystem } from "./pet";
 import { createVoiceOperations } from "./voice";
 import { createHandoffOperations } from "./handoff";
+import { createDesktopHandoffController } from "./handoff-guard";
 import {
   createThreadProvenanceEnricher,
   createWorktreeOriginEnricher,
@@ -967,6 +968,13 @@ export async function startDesktopBridge(options: {
     request: createNshJsonRequest(),
     now,
   });
+  const desktopHandoff = createDesktopHandoffController({
+    request: (method, params, requestOptions) => threadRequest(method, params, requestOptions),
+    openDesktop: async () => {
+      // The thread's writer is released by now, so the app can open it cleanly.
+      await process.run("open", ["-a", "Codex"]);
+    },
+  });
   const handoffGit = createNshCheckpointGit();
   const handoff = createHandoffOperations({
     git: (args, cwd, init) => handoffGit(args, cwd, init ?? {}) as unknown as Promise<{ code: number; stdout: string; stderr: string }>,
@@ -1002,11 +1010,7 @@ export async function startDesktopBridge(options: {
     wakeDisplay: async () => {
       await process.run("caffeinate", ["-u", "-t", "60"]);
     },
-    continueOnDesktop: async (threadId: string) => {
-      // Hand the task back to the Codex app on this Mac: it owns the thread from here.
-      await process.run("open", ["-a", "Codex"]);
-      return { success: true, threadId };
-    },
+    continueOnDesktop: (threadId: string) => desktopHandoff.continueOnDesktop(threadId),
   });
 
   const terminal = createTerminalOperations({
@@ -1073,6 +1077,8 @@ export async function startDesktopBridge(options: {
     },
     account,
     readThreadSettings: (threadId) => runtimeSettings.get(threadId),
+    // Mutations for a thread mid-handoff are refused, like the original bridge.
+    isThreadHandoffInProgress: (threadId) => desktopHandoff.isThreadHandoffInProgress(threadId),
     provenanceEnricher,
     worktreeOriginEnricher,
     commitThreadSettings: async (threadId, params) => {
