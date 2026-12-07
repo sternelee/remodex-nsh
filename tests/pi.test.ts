@@ -83,7 +83,9 @@ test("the thread store persists rows and keeps the newest 100", async () => {
     });
   }
   const rows = await store.list();
-  expect(rows.length).toBe(105);
+  // The cache keeps the same slice as the file, so the list cannot drift past
+  // the cap until the next reload.
+  expect(rows.length).toBe(100);
   expect(rows[0].id).toBe("pi:t104");
   // Only the newest 100 are written to disk.
   expect((JSON.parse(saved) as { threads: unknown[] }).threads.length).toBe(100);
@@ -401,4 +403,134 @@ test("listModels probes a throwaway child when no Pi task exists yet", async () 
   const models = await pending;
   expect(models.map((model) => model.id)).toEqual(["pi/anthropic/claude-sonnet-4-5"]);
   expect(killed).toBe(true);
+});
+
+test("a run that ended in error settles as a failure with Pi's message", () => {
+  const seen = translated([
+    { type: "turn_end", message: { stopReason: "error", errorMessage: "overloaded_error" } },
+    { type: "agent_end", willRetry: false },
+    { type: "agent_settled" },
+  ]);
+  const failed = seen.find((entry) => entry.method === "turn/failed");
+  expect(failed).toMatchObject({ turn: { id: "pi:abc-turn-1" }, error: { message: "overloaded_error" } });
+  expect(seen.some((entry) => entry.method === "turn/completed")).toBe(false);
+});
+
+test("a retry that succeeds clears the failure recorded by the failed run", () => {
+  const seen = translated([
+    { type: "turn_end", message: { stopReason: "error", errorMessage: "529 overloaded" } },
+    { type: "auto_retry_start", attempt: 1, maxAttempts: 3 },
+    { type: "turn_end", message: { stopReason: "stop", usage: { input: 1, output: 1, total: 2 } } },
+    { type: "agent_settled" },
+  ]);
+  expect(seen.some((entry) => entry.method === "turn/failed")).toBe(false);
+  expect(seen[seen.length - 1]).toMatchObject({ method: "turn/completed" });
+});
+
+test("text_end keeps the run's whitespace and the tool exit code comes from structuredContent", () => {
+  const seen = translated([
+    stream("text_start", { contentIndex: 0 }),
+    stream("text_end", { contentIndex: 0, content: "line one\nline two\n\n" }),
+    { type: "tool_execution_start", toolCallId: "c9", toolName: "bash", args: { command: "false" } },
+    {
+      type: "tool_execution_end",
+      toolCallId: "c9",
+      toolName: "bash",
+      result: { content: [{ type: "text", text: "boom\n" }], structuredContent: { exit_code: 1 } },
+      isError: true,
+    },
+  ]);
+  expect((seen[1].item as JsonObject).text).toBe("line one\nline two\n\n");
+  expect(seen[seen.length - 1]).toMatchObject({
+    method: "item/completed",
+    item: { exitCode: 1, isError: true, command: "false" },
+  });
+});
+
+/** A spawn that answers requests from a table instead of running `pi`. */
+function scriptedSpawn(replies: Record<string, JsonValue>): {
+  spawn: PiSpawn;
+  sent: JsonObject[];
+  children: { killed: boolean }[];
+} {
+  const sent: JsonObject[] = [];
+  const children: { killed: boolean }[] = [];
+  const spawn: PiSpawn = () => {
+    let onStdout: (chunk: string) => void = () => {};
+    const own = { killed: false };
+    children.push(own);
+    return {
+      write(chunk: string) {
+        const frame = JSON.parse(chunk.trim()) as JsonObject;
+        sent.push(frame);
+        const type = typeof frame.type === "string" ? frame.type : "";
+        const data = replies[type] ?? {};
+        onStdout(
+          `${JSON.stringify({ type: "response", id: frame.id, command: type, success: true, data })}\n`
+        );
+      },
+      kill() {
+        own.killed = true;
+      },
+      onStdout(handler) {
+        onStdout = handler;
+      },
+      onStderr() {},
+      onExit() {},
+    };
+  };
+  return { spawn, sent, children };
+}
+
+test("a prompt an extension handled closes the turn instead of hanging as active", async () => {
+  const { spawn, sent } = scriptedSpawn({
+    get_state: { model: { provider: "anthropic", id: "claude-sonnet-4-5" }, thinkingLevel: "off" },
+    prompt: { disposition: "handled" },
+  });
+  const notes: JsonObject[] = [];
+  const runtime = createPiRuntime({
+    spawn,
+    store: createMemoryPiThreadStore(() => 1),
+    now: () => 1,
+    notify: (method, params) => notes.push({ method, ...params }),
+  });
+  const started = await runtime.startThread({ cwd: "/repo", model: "pi/anthropic/claude-sonnet-4-5" });
+  const threadId = (started.thread as JsonObject).id as string;
+  await runtime.startTurn(threadId, { text: "/mycommand", images: [] });
+
+  expect(sent.some((frame) => frame.type === "prompt")).toBe(true);
+  expect(notes.some((note) => note.method === "turn/completed")).toBe(true);
+  expect(notes.some((note) => note.method === "thread/status/changed" && (note.status as JsonObject).type === "idle")).toBe(true);
+});
+
+test("a spawn that cannot start pi answers with a readable pi_unavailable", async () => {
+  const runtime = createPiRuntime({
+    spawn: () => {
+      throw new Error("spawn pi ENOENT");
+    },
+    store: createMemoryPiThreadStore(() => 1),
+    now: () => 1,
+    notify: () => {},
+  });
+  await expect(runtime.startThread({ cwd: "/repo" })).rejects.toMatchObject({
+    errorCode: "pi_unavailable",
+    userMessage: "Could not start pi in /repo: spawn pi ENOENT",
+  });
+});
+
+test("idle children are reaped once more than four threads are open", async () => {
+  const { spawn, children } = scriptedSpawn({ get_state: { model: { provider: "anthropic", id: "m" } } });
+  const runtime = createPiRuntime({
+    spawn,
+    store: createMemoryPiThreadStore(() => 1),
+    now: () => 1,
+    notify: () => {},
+  });
+  for (let index = 0; index < 5; index += 1) {
+    await runtime.startThread({ cwd: "/repo" });
+  }
+  const health = await runtime.health();
+  expect(health.active).toBe(4);
+  // The oldest child is the one that got reaped.
+  expect(children.map((child) => child.killed)).toEqual([true, false, false, false, false]);
 });

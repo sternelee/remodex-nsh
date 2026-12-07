@@ -33,6 +33,8 @@ export const PI_HEALTH_METHOD = "pi/health";
 export const PI_THREAD_STORE_FILE = "pi-threads.json";
 export const PI_MAX_THREADS = 100;
 const PI_PROMPT_TIMEOUT_MS = 30_000;
+/** Live `pi` children kept around for quick follow-ups; older idle ones are reaped. */
+const PI_MAX_CHANNELS = 4;
 const PI_LOCAL_METHODS: string[] = [PI_MODELS_METHOD, "pi/models", PI_HEALTH_METHOD];
 const PI_THREAD_METHODS = new Set([
   "thread/start",
@@ -176,10 +178,13 @@ export function createPiThreadStore(options: {
   };
 
   const save = async (records: PiThreadRecord[]): Promise<void> => {
-    cache = records;
-    loaded = true;
-    const body = JSON.stringify({ version: 1, threads: records.slice(0, PI_MAX_THREADS) }, null, 2);
+    // The file keeps the newest records only, so the cache holds the same slice;
+    // otherwise the list would grow past the cap until the next reload.
+    const capped = records.slice(0, PI_MAX_THREADS);
+    const body = JSON.stringify({ version: 1, threads: capped }, null, 2);
     await options.write(options.path, body);
+    cache = capped;
+    loaded = true;
   };
 
   return {
@@ -274,6 +279,8 @@ interface TurnState {
   tools: Map<string, ToolState>;
   usage: { input: number; output: number; total: number; cacheRead: number };
   startedAt: number;
+  /** Set when a run reported a failure; a later clean run clears it. */
+  failure: string | null;
 }
 
 export interface PiTranslator {
@@ -308,6 +315,7 @@ export function createPiTranslator(options: {
       tools: new Map(),
       usage: { input: 0, output: 0, total: 0, cacheRead: 0 },
       startedAt: options.now(),
+      failure: null,
     };
   };
 
@@ -365,7 +373,7 @@ export function createPiTranslator(options: {
       notify(method, { threadId, turnId: state.id, itemId: entry.id, delta });
       return;
     }
-    const text = asTrimmedString(payload.content) || entry.text;
+    const text = asString(payload.content) ?? entry.text;
     entry.text = text;
     notify("item/completed", {
       threadId,
@@ -410,7 +418,13 @@ export function createPiTranslator(options: {
     if (!entry) return;
     const output = toolResultText(event.result);
     const isError = event.isError === true;
-    const exitCode = asNumber(asObject(asObject(event.result)?.details)?.exitCode);
+    // Pi's bash tool reports the exit code inside `structuredContent`;
+    // `details` is the older shape and still shows up from custom tools.
+    const structured = asObject(asObject(event.result)?.structuredContent);
+    const exitCode =
+      asNumber(structured?.exit_code) ??
+      asNumber(structured?.exitCode) ??
+      asNumber(asObject(asObject(event.result)?.details)?.exitCode);
     const deltaMethod = entry.type === "commandExecution"
       ? "item/commandExecution/outputDelta"
       : entry.type === "fileChange"
@@ -498,7 +512,8 @@ export function createPiTranslator(options: {
         case "turn_end": {
           const current = state();
           if (!current) return;
-          const usage = asObject(asObject(event.message)?.usage);
+          const message = asObject(event.message);
+          const usage = asObject(message?.usage);
           if (usage) {
             current.usage.input += asNumber(usage.input) ?? 0;
             current.usage.output += asNumber(usage.output) ?? 0;
@@ -506,6 +521,14 @@ export function createPiTranslator(options: {
             const total = asNumber(usage.totalTokens) ?? (current.usage.input + current.usage.output);
             current.usage.total = Math.max(current.usage.total, total);
           }
+          // A run that ended in `error` still settles normally, so the failure is
+          // remembered here and reported when the agent settles (a retry may clear
+          // it before then).
+          const stop = asString(message?.stopReason);
+          const errorMessage = asTrimmedString(message?.errorMessage);
+          current.failure = stop === "error" || errorMessage
+            ? errorMessage || "pi ended the turn with an error"
+            : null;
           emitUsage(current);
           return;
         }
@@ -513,10 +536,15 @@ export function createPiTranslator(options: {
           // One low-level run ended; retries, compaction, steering or a queued
           // follow-up can still follow, so the turn stays open until settlement.
           return;
-        case "agent_settled":
-          if (turn) finish(event.aborted === true ? "aborted" : "completed");
-          else notifyStatus("idle");
+        case "agent_settled": {
+          if (!turn) {
+            notifyStatus("idle");
+            return;
+          }
+          const failure = turn.failure;
+          finish(failure ? "error" : event.aborted === true ? "aborted" : "completed", failure ?? undefined);
           return;
+        }
         case "session_info_changed": {
           const name = asTrimmedString(event.name);
           if (name) notify("thread/name/updated", { threadId, name });
@@ -540,7 +568,9 @@ export function createPiTranslator(options: {
       notify(reason === "error" ? "turn/failed" : "turn/completed", {
         threadId,
         turn: { id: current.id },
-        ...(detail ? { detail } : {}),
+        // Alerts and the push dedupe read `error.message`; `detail` alone is
+        // invisible to them.
+        ...(detail ? { error: { message: detail } } : {}),
         ...(reason === "aborted" ? { reason: "aborted" } : {}),
       });
     }
@@ -674,7 +704,7 @@ export function buildPiTurns(value: JsonValue | undefined): JsonObject[] {
             ...(described.command ? { command: described.command } : {}),
             ...(described.path ? { path: described.path } : {}),
           });
-        };
+        }
       }
       continue;
     }
@@ -767,7 +797,12 @@ export function createPiRuntime(options: PiRuntimeOptions): PiRuntime {
 
   const ensureChannel = async (record: PiThreadRecord): Promise<PiChannel> => {
     const existing = channels.get(record.id);
-    if (existing && existing.client.alive()) return existing;
+    if (existing && existing.client.alive()) {
+      // Re-insert so the eviction order stays least-recently-used.
+      channels.delete(record.id);
+      channels.set(record.id, existing);
+      return existing;
+    }
 
     const plan = createPiLaunchPlan({
       sessionId: record.sessionId,
@@ -778,7 +813,9 @@ export function createPiRuntime(options: PiRuntimeOptions): PiRuntime {
     });
 
     let channel: PiChannel | null = null;
-    const client = createPiRpcClient({
+    let client: PiRpcClient;
+    try {
+      client = createPiRpcClient({
       plan,
       spawn: (launch) => {
         if (!isPortableCwd(launch.cwd)) {
@@ -796,7 +833,15 @@ export function createPiRuntime(options: PiRuntimeOptions): PiRuntime {
         channels.delete(record.id);
         active.translator.finishTurn("error", reason);
       },
-    });
+      });
+    } catch (error) {
+      // A synchronous spawn failure (no `pi` on PATH, unusable cwd) would
+      // otherwise reach the phone as a bare exception.
+      throw new PiError(
+        "pi_unavailable",
+        `Could not start pi in ${record.cwd}: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
 
     const translator = createPiTranslator({
       threadId: record.id,
@@ -831,7 +876,23 @@ export function createPiRuntime(options: PiRuntimeOptions): PiRuntime {
       channels.delete(record.id);
       throw error;
     }
+    evictIdleChannels(record.id);
     return channel;
+  };
+
+  /**
+   * Each Pi thread is a whole `pi` process, so idle ones are reaped once the
+   * oldest live-but-idle channel overflows the cap. A streaming channel is
+   * never reaped: the phone may still be watching its turn.
+   */
+  const evictIdleChannels = (keepId: string): void => {
+    if (channels.size <= PI_MAX_CHANNELS) return;
+    for (const [id, candidate] of [...channels]) {
+      if (channels.size <= PI_MAX_CHANNELS) return;
+      if (id === keepId || candidate.translator.streaming()) continue;
+      candidate.client.stop("idle pi thread reaped");
+      channels.delete(id);
+    }
   };
 
   const requireRecord = async (threadId: string): Promise<PiThreadRecord> => {
@@ -928,14 +989,11 @@ export function createPiRuntime(options: PiRuntimeOptions): PiRuntime {
         updatedAt: timestamp,
       };
       await store.upsert(record);
-      try {
-        const channel = await ensureChannel(record);
-        await refreshModels(channel).catch(() => []);
-        const level = normalizePiThinkingLevel(params.effort);
-        if (level) await channel.client.request("set_thinking_level", { level }).catch(() => null);
-      } catch (error) {
-        return Promise.reject(error);
-      }
+      const channel = await ensureChannel(record);
+      // The catalogue does not change between threads, so the first child is enough.
+      if (!modelList) await refreshModels(channel).catch(() => []);
+      const level = normalizePiThinkingLevel(params.effort);
+      if (level) await channel.client.request("set_thinking_level", { level }).catch(() => null);
       const saved = (await store.get(record.id)) ?? record;
       return { thread: threadRow(saved), model: saved.model || null };
     },
@@ -979,15 +1037,21 @@ export function createPiRuntime(options: PiRuntimeOptions): PiRuntime {
           mimeType: image.mimeType,
         }));
       }
+      let accepted: JsonValue = null;
       try {
-        await channel.client.request("prompt", frame, { timeoutMs: PI_PROMPT_TIMEOUT_MS });
+        accepted = await channel.client.request("prompt", frame, { timeoutMs: PI_PROMPT_TIMEOUT_MS });
       } catch (error) {
         if (isStreamingRejection(error)) {
-          await channel.client.request("prompt", { ...frame, streamingBehavior: "steer" });
+          accepted = await channel.client.request("prompt", { ...frame, streamingBehavior: "steer" });
         } else {
           channel.translator.finishTurn("error", error instanceof Error ? error.message : String(error));
           throw error;
         }
+      }
+      // `handled` means an extension command consumed the prompt, so no run will
+      // ever start and `agent_settled` will never arrive: close the turn here.
+      if (asString(asObject(accepted)?.disposition) === "handled") {
+        channel.translator.finishTurn("completed");
       }
       await store.touch(record.id, { updatedAt: now() });
       return { turn: { id: turnId } };

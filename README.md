@@ -51,7 +51,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **469 passed / 0 failed** across 53 files (52 under `tests/` plus `App.test.tsx`), `nsh build` emits a
+`nsh check` is clean, `nsh test` is **475 passed / 0 failed** across 53 files (52 under `tests/` plus `App.test.tsx`), `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -95,14 +95,14 @@ Everything the original bridge exposes is either implemented here or listed belo
    --session-id …`), and `src/bridge/pi.ts` turns its events into the same items and turns Codex
    produces, so a `pi:` task shows up in the same list. The bridge keeps the cwd/title/model Pi
    itself forgets in `pi-threads.json`, and `thread/list` merges Pi rows with Codex rows by recency.
-   Requires the `pi` CLI on the Mac; `remodex/pi/models` reads its catalogue from a short-lived child, so the picker fills in before the first task exists.
+   Requires the `pi` CLI on the Mac; `remodex/pi/models` reads its catalogue from a short-lived child, so the picker fills in before the first task exists. Idle children are reaped, so at most four `pi` processes stay alive.
 
 ## Verification performed
 
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 469 passed / 0 failed, 53 files (repeated clean runs) |
+| nsh test suite | `nsh test` | 475 passed / 0 failed, 53 files (repeated clean runs) |
 | Bridge test files | `ls tests/bridge-*.test.ts` | activity projection + delivery, checkpoints, revert, handoff guard, thread meta, threads, workspace, router, session |
 | nsh bundle | `nsh build` | 685 KB JS + 1.8 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |

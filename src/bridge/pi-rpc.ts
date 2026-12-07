@@ -15,7 +15,7 @@ import {
 
 /** Prefix that marks a Pi session id inside the Codex-shaped thread list. */
 export const PI_THREAD_PREFIX = "pi:";
-/** Pi refuses frames larger than this; a bigger line means the child went off the rails. */
+/** Frames above this length are dropped: a Pi record is never this big. */
 export const PI_MAX_LINE_LENGTH = 4 * 1024 * 1024;
 export const PI_REQUEST_TIMEOUT_MS = 60_000;
 
