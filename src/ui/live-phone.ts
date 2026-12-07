@@ -78,6 +78,7 @@ export function previewPhoneController(): PhoneUiController {
       updatedLabel: "preview",
       automationSource: null,
       worktreeOriginPath: null,
+      runtimeSettings: null,
     },
     {
       id: "preview-thread-2",
@@ -88,6 +89,7 @@ export function previewPhoneController(): PhoneUiController {
       updatedLabel: "preview",
       automationSource: "pullRequestFix" as const,
       worktreeOriginPath: null,
+      runtimeSettings: null,
     },
   ];
   return {

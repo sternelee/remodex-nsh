@@ -54,6 +54,7 @@ export function previewController(): BridgeController {
       updatedLabel: "now",
       automationSource: null,
       worktreeOriginPath: null,
+      runtimeSettings: null,
     },
     {
       id: "thread_preview_2",
@@ -64,6 +65,7 @@ export function previewController(): BridgeController {
       updatedLabel: "today",
       automationSource: "scheduled",
       worktreeOriginPath: null,
+      runtimeSettings: null,
     },
   ];
   const settings: BridgeControllerSettings = {

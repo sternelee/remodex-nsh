@@ -277,6 +277,61 @@ test("the model catalog comes from the Mac once and can be forced", async () => 
   bridge.stop();
 });
 
+test("a task the Mac archives leaves the list, and its stored settings ride along", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const tasks = controller.listThreads();
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: {
+      data: [
+        {
+          id: "thread_a",
+          title: "Ship the phone client",
+          runtimeSettings: { model: "gpt-5.2", reasoningEffort: "high", serviceTier: "priority" },
+        },
+        { id: "thread_b", title: "Draft the release notes" },
+      ],
+    },
+  });
+  const threads = await tasks;
+  expect(threads.length).toBe(2);
+  // The row's settings seed the composer without a second thread/read.
+  expect(controller.turnOptions("thread_a").model).toBe("gpt-5.2");
+  expect(controller.turnOptions("thread_a").serviceTier).toBe("fast");
+
+  // An archive notification from the Mac hides the row on the next refresh.
+  codex.deliver({ jsonrpc: "2.0", method: "thread/archived", params: { threadId: "thread_b" } });
+  await waitFor(() => controller.notificationFeed().some((entry) => entry.method === "thread/archived"));
+  const before = codex.sent.length;
+  const refreshed = controller.listThreads();
+  await waitFor(() => codex.sent.length > before);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { data: [{ id: "thread_a", title: "Ship the phone client" }, { id: "thread_b", title: "Draft the release notes" }] },
+  });
+  expect((await refreshed).map((row) => row.id)).toEqual(["thread_a"]);
+
+  // Restoring it brings the row back.
+  codex.deliver({ jsonrpc: "2.0", method: "thread/unarchived", params: { threadId: "thread_b" } });
+  const beforeRestore = codex.sent.length;
+  const restored = controller.listThreads();
+  await waitFor(() => codex.sent.length > beforeRestore);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { data: [{ id: "thread_a", title: "Ship the phone client" }, { id: "thread_b", title: "Draft the release notes" }] },
+  });
+  expect((await restored).map((row) => row.id)).toEqual(["thread_a", "thread_b"]);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("archiving, renaming and forking run through the bridge", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

@@ -200,6 +200,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   const queued = new Map<string, string[]>();
   const turnOptionsByThread = new Map<string, PhoneTurnOptions>();
   const accessModeByThread = new Map<string, PhoneAccessMode>();
+  // Tasks the Mac archived or deleted while this phone was listening; the row
+  // stays out of the list until a refresh says otherwise.
+  const hiddenThreadIds = new Set<string>();
   // `model/list` runs once per connection; the catalog changes with the account,
   // not with the task, and the picker can force a refresh.
   let modelCatalog: PhoneModelOption[] = [];
@@ -286,6 +289,14 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
 
   function noteNotification(method: string, params: JsonObject): void {
     const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+    // Archive and delete arrive as notifications, not only as the answer to this
+    // phone's own request, so the list honours them either way.
+    if (threadId && (method === "thread/archived" || method === "thread/deleted")) {
+      hiddenThreadIds.add(threadId);
+      queued.delete(threadId);
+    } else if (threadId && method === "thread/unarchived") {
+      hiddenThreadIds.delete(threadId);
+    }
     if (threadId) {
       const model = getModel(threadId);
       model.applyNotification(method, params);
@@ -307,9 +318,15 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
               ? "Action finished"
               : method === "remodex/runtimeSettings/updated"
                 ? "Task settings updated"
-                : method === "remodex/terminal/output"
-                  ? (typeof params.data === "string" ? params.data.trimEnd() : "")
-                  : method;
+                : method === "thread/archived"
+                  ? "Task archived on the Mac"
+                  : method === "thread/deleted"
+                    ? "Task deleted on the Mac"
+                    : method === "thread/unarchived"
+                      ? "Task restored on the Mac"
+                      : method === "remodex/terminal/output"
+                        ? (typeof params.data === "string" ? params.data.trimEnd() : "")
+                        : method;
     feed.unshift({ method, summary });
     if (feed.length > 50) feed.pop();
     if ((method === "turn/completed" || method === "turn/failed") && threadId) {
@@ -473,7 +490,13 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     listThreads: async () => {
       const current = requireSession("Loading tasks");
       const value = (await current.listThreads({ limit: 50 })) as JsonValue;
-      return normalizeThreadList(value, now());
+      const rows = normalizeThreadList(value, now());
+      // Settings the Mac stored ride on the rows, so opening a task does not need
+      // a second `thread/read` round trip to learn its model or permission mode.
+      for (const row of rows) {
+        if (row.runtimeSettings) applyRuntimeSettings(row.id, row.runtimeSettings);
+      }
+      return rows.filter((row) => !hiddenThreadIds.has(row.id));
     },
     openThread: async (threadId) => {
       const current = requireSession("Opening the task");

@@ -216,6 +216,24 @@ test("thread rows keep the provenance the bridge attaches", () => {
   expect(threadAutomationSource(" AUTOMATION ")).toBe("scheduled");
 });
 
+test("thread rows carry the runtime settings the bridge attaches", () => {
+  const rows = normalizeThreadList(
+    {
+      data: [
+        {
+          id: "a",
+          title: "Ship it",
+          runtimeSettings: { model: "gpt-5.2", reasoningEffort: "high" },
+        },
+        { id: "b", title: "No settings" },
+      ],
+    },
+    1_000
+  );
+  expect(JSON.stringify(rows[0]?.runtimeSettings)).toContain("gpt-5.2");
+  expect(rows[1]?.runtimeSettings).toBe(null);
+});
+
 test("task rows group by project and label automation runs", () => {
   const threads = normalizeThreadList({
     data: [
