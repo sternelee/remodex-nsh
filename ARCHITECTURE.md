@@ -153,7 +153,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (311 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (313 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -174,6 +174,7 @@ and the access picker walks both the modern sandbox object and the legacy
 | --- | --- |
 | initialize gate | `initialize`, `initialized` (compatibility gate for iOS < 2.0, `remodexRuntimeSettingsVersion: 2`) |
 | account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
+| collaboration modes | `collaborationMode/list` is probed once per connection (forceable) and cached; plan mode stays available when the runtime omits the endpoint but the Mac already stored a plan, so a stored plan is never silently dropped |
 | models | `model/list` is fetched once per connection (forced on demand) and parsed from every field spelling the bridge has shipped; the composer offers only models this Mac lists, hides Fast for a model without the priority tier, and falls back to a model's own default when a stored effort is not supported |
 | access modes | `src/ui/phone-access.ts` maps the iPhone picker's three modes onto the two parameter generations (`approvalPolicy` + `approvalsReviewer`, `sandbox` + `sandboxPolicy`), and `setAccessMode` walks that ladder like `sendRequestWithSandboxFallback`: a Mac that rejects one field gets the next spelling, while `thread not found` or a transport failure stops the retries |
 | desktop handoff | `workspace/continueOnDesktop` releases the thread first — `thread/loaded/list`, `thread/read` (refuses an active run with `handoff_thread_busy`), `thread/unsubscribe`, then polls until Codex drops it (`handoff_writer_release_unsupported` / `handoff_writer_release_failed` otherwise) — before `open -a Codex`; while a handoff runs the router refuses that thread's `turn/*`, `review/start` and mutating `thread/*` requests with `handoff_in_progress` |

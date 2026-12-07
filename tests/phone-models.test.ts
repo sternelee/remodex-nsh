@@ -13,6 +13,8 @@ import {
   pickModelSelection,
   reconcileEffort,
   STATIC_FAST_MODE_MODELS,
+  supportsPlanCollaborationMode,
+  normalizeCollaborationModeName,
 } from "../src/ui/phone-models";
 
 test("model/list rows parse from every spelling the bridge has sent", () => {
@@ -121,4 +123,20 @@ test("effort choices follow the model and a stale value falls back to its defaul
   expect(reconcileEffort(models, "m", "medium")).toBe("high");
   expect(reconcileEffort(models, "m", "")).toBe("high");
   expect(reconcileEffort(models, "bare", "")).toBe("");
+});
+
+test("plan mode is detected in every collaborationMode/list shape", () => {
+  // Bare array with the mode spelled as `mode`.
+  expect(supportsPlanCollaborationMode([{ mode: "default" }, { mode: "plan" }])).toBe(true);
+  // Enveloped under `result` with `name`.
+  expect(supportsPlanCollaborationMode({ result: { modes: [{ name: "Plan" }] } })).toBe(true);
+  // app-server style `data` array with `id`.
+  expect(supportsPlanCollaborationMode({ data: [{ id: "plan-mode" }] })).toBe(true);
+  // Bare strings.
+  expect(supportsPlanCollaborationMode(["default", "plan"])).toBe(true);
+  // Runtimes without plan support.
+  expect(supportsPlanCollaborationMode({ data: [{ id: "default" }] })).toBe(false);
+  expect(supportsPlanCollaborationMode({})).toBe(false);
+  expect(supportsPlanCollaborationMode(null)).toBe(false);
+  expect(normalizeCollaborationModeName(" Collaboration_Mode_Plan ")).toBe("plan");
 });

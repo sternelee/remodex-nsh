@@ -443,6 +443,33 @@ test("archiving, renaming and forking run through the bridge", async () => {
   bridge.stop();
 });
 
+test("plan mode support is probed once and cached", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const first = controller.planModeSupported();
+  await waitFor(() => codex.sent.length > 0);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("collaborationMode/list");
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { data: [{ id: "default" }, { id: "plan" }] } });
+  expect(await first).toBe(true);
+
+  // Cached: a second call does not hit the wire.
+  const before = codex.sent.length;
+  expect(await controller.planModeSupported()).toBe(true);
+  expect(codex.sent.length).toBe(before);
+
+  // A forced call asks again.
+  const forced = controller.planModeSupported(true);
+  await waitFor(() => codex.sent.length > before);
+  const second = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: second.id, error: { code: -32601, message: "Method not found" } });
+  expect(await forced).toBe(false);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("compacting a task asks the app-server for a compaction turn", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

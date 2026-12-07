@@ -194,3 +194,52 @@ export function reconcileEffort(
   const fallback = option?.defaultEffort ?? "";
   return fallback && choices.includes(fallback) ? fallback : "";
 }
+
+/**
+ * `collaborationMode/list` is how the runtime advertises plan mode
+ * (`CodexService+Connection.swift:925` probes it after the socket is usable).
+ * Replies arrive as a bare array or under one of several keys, and an entry may
+ * name the mode as `mode`, `name`, `id`, or be the bare string.
+ */
+export function supportsPlanCollaborationMode(reply: unknown): boolean {
+  const record = isJsonObject(reply) ? reply : null;
+  // `result` may envelope another object that carries the same keys.
+  const inner = isJsonObject(record?.result) ? record.result : null;
+  const candidates: unknown[] = [
+    reply,
+    record?.data,
+    record?.modes,
+    record?.collaborationModes,
+    record?.collaboration_modes,
+    record?.items,
+    record?.result,
+    inner?.data,
+    inner?.modes,
+    inner?.collaborationModes,
+    inner?.collaboration_modes,
+    inner?.items,
+  ];
+  for (const candidate of candidates) {
+    if (!Array.isArray(candidate)) continue;
+    for (const entry of candidate) {
+      const entryRecord = isJsonObject(entry) ? entry : null;
+      const name =
+        asTrimmedString(entryRecord?.mode) ||
+        asTrimmedString(entryRecord?.name) ||
+        asTrimmedString(entryRecord?.id) ||
+        asTrimmedString(entry);
+      if (normalizeCollaborationModeName(name) === "plan") return true;
+    }
+  }
+  return false;
+}
+
+/** The runtime may advertise the mode as "Plan", "plan_mode" or "plan-mode". */
+export function normalizeCollaborationModeName(value: string): string {
+  return value
+    .trim()
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter((token) => token && token !== "collaboration" && token !== "mode")
+    .join("-");
+}

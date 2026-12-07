@@ -12,7 +12,11 @@ import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
-import { normalizeModelList, type PhoneModelOption } from "./phone-models";
+import {
+  normalizeModelList,
+  supportsPlanCollaborationMode,
+  type PhoneModelOption,
+} from "./phone-models";
 import {
   mergeRateLimitBuckets,
   rateLimitBucketsFromMessage,
@@ -142,6 +146,12 @@ export interface PhoneUiController {
   pendingRequests(): Array<{ id: string; method: string; params: JsonValue }>;
   /** The live `model/list` catalog, so the picker matches this Mac's runtime. */
   modelOptions(force?: boolean): Promise<PhoneModelOption[]>;
+  /**
+   * Whether this runtime advertises plan mode (`collaborationMode/list`). The
+   * original probes it after the socket is usable and keeps trying regardless,
+   * so a false answer is a hint, not a hard block.
+   */
+  planModeSupported(force?: boolean): Promise<boolean>;
   /** Any bridge method the phone acts on directly (goals, desktop handoff, git, pets). */
   request(method: string, params?: JsonValue): Promise<JsonValue>;
   /** Fires whenever a server request arrives or is answered, so the UI can re-render. */
@@ -222,6 +232,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // `model/list` runs once per connection; the catalog changes with the account,
   // not with the task, and the picker can force a refresh.
   let modelCatalog: PhoneModelOption[] = [];
+  /** `null` until `collaborationMode/list` has answered once. */
+  let planSupport: boolean | null = null;
   // Last model this phone saw for a task, so plan mode can inherit it.
   const lastModelByThread = new Map<string, string>();
   const feed: Array<{ method: string; summary: string }> = [];
@@ -500,6 +512,18 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       if (session) session.stop();
       session = null;
       publish();
+    },
+    planModeSupported: async (force = false) => {
+      if (planSupport !== null && !force) return planSupport;
+      const current = requireSession("Checking plan mode");
+      try {
+        const value = (await current.rpc.request("collaborationMode/list", {} as JsonValue)) as JsonValue;
+        planSupport = supportsPlanCollaborationMode(value);
+      } catch {
+        // An older runtime may not implement the endpoint at all.
+        planSupport = false;
+      }
+      return planSupport;
     },
     modelOptions: async (force = false) => {
       if (modelCatalog.length && !force) return [...modelCatalog];

@@ -241,6 +241,8 @@ function App() {
   // Composer runtime choices the iPhone app exposes: Codex Fast mode and plan mode.
   const phoneFastMode = signal(false);
   const phonePlanMode = signal(false);
+  const phonePlanAvailable = signal(true);
+  const phonePlanSupported = signal(true);
   // The Mac's live `model/list`; empty until the first task opens, so the
   // picker falls back to the built-in list until the catalog arrives.
   const phoneModels = signal<PhoneModelOption[]>([]);
@@ -878,6 +880,10 @@ function App() {
       if (!fastModeAvailable(models, chosen)) phoneFastMode.set(false);
       phoneEffort.set(reconcileEffort(models, chosen, remembered.effort));
       rememberPhoneTurnOptions(threadId);
+      // Plan mode is advertised by the runtime; disable the toggle when it is not,
+      // but never silently turn a plan the Mac stored back off.
+      const planSupport = await active.planModeSupported();
+      phonePlanAvailable.set(planSupport || active.turnOptions(threadId).collaborationMode === "plan");
     } catch (error) {
       // The built-in list keeps the composer usable on a bridge without model/list.
       phoneNotice.set(`Model list unavailable: ${error instanceof Error ? error.message : String(error)}`);
@@ -915,7 +921,15 @@ function App() {
     }
   }
 
+  async function probePlanMode(active: NonNullable<ReturnType<typeof phone>>): Promise<void> {
+    phonePlanSupported.set(await active.planModeSupported());
+  }
+
   function togglePhonePlanMode(threadId: string): void {
+    if (!phonePlanSupported()) {
+      phoneNotice.set("This runtime does not advertise plan mode.");
+      return;
+    }
     phonePlanMode.set(!phonePlanMode());
     rememberPhoneTurnOptions(threadId);
     const active = phone();
@@ -1804,6 +1818,7 @@ function App() {
                     </Toggle>
                     <Toggle
                       pressed={phonePlanMode()}
+                      disabled={!phonePlanAvailable()}
                       onChange={() => togglePhonePlanMode(selected.id)}
                       class="rounded-(--radius) border border-border px-2 py-1 aria-pressed:bg-primary aria-pressed:text-primary-foreground"
                     >
