@@ -48,7 +48,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **385 passed / 0 failed** across 44 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **386 passed / 0 failed** across 44 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -94,9 +94,9 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 385 passed / 0 failed, 44 files (repeated clean runs) |
+| nsh test suite | `nsh test` | 386 passed / 0 failed, 44 files (repeated clean runs) |
 | Bridge test files | `ls tests/bridge-*.test.ts` | activity projection + delivery, checkpoints, revert, handoff guard, thread meta, threads, workspace, router, session |
-| nsh bundle | `nsh build` | 627 KB JS + 1.6 MB bytecode |
+| nsh bundle | `nsh build` | 628 KB JS + 1.6 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Live activity pushes | `nsh test tests/bridge-activity.test.ts tests/phone-activity.test.ts` | 15 passed: projection, coalescing at 225 ms, urgent flush, revision gaps, resubscribe, badges |
@@ -182,7 +182,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # iOS Simulator host (verified: builds + connects)
 nsh run --target web
 
-nsh test                # 385 tests, headless, no capabilities needed
+nsh test                # 386 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 10 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787
