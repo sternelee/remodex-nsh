@@ -17,6 +17,7 @@ import {
   type PendingGptLogin,
 } from "../src/ui/phone-login";
 import { threadIdFromLink } from "../src/ui/phone-links";
+import { parsePhoneProfile, serializePhoneProfile } from "../src/client/profile";
 
 const login = (overrides: Partial<PendingGptLogin> = {}): PendingGptLogin => ({
   loginId: "login-123",
@@ -104,4 +105,33 @@ test("task links route the way the Swift deep-link router does", () => {
   expect(threadIdFromLink("phodex://auth/gpt/callback?code=abc")).toBe(null);
   expect(threadIdFromLink("https://example.com/thread/thread_1")).toBe(null);
   expect(threadIdFromLink("")).toBe(null);
+});
+
+test("the sign-in survives a relaunch and stays with the Mac that started it", () => {
+  const profile = {
+    phoneDeviceId: "dev_phone_1",
+    stored: { kind: "identity" as const, x: "x", d: "d" },
+    trustedMac: { macDeviceId: "dev_mac_1", relayUrl: "wss://relay.test", displayName: "Mac" },
+    pendingLogin: {
+      macDeviceId: "dev_mac_1",
+      loginId: "login-123",
+      authUrl: "https://chatgpt.com/auth/login",
+      startedAt: 1_000,
+      expiresAt: null,
+    },
+    pendingLoginCallback: {
+      macDeviceId: "dev_mac_1",
+      loginId: "login-123",
+      callbackUrl: "phodex://auth/gpt/callback?code=abc",
+      createdAt: 2_000,
+    },
+  };
+  const restored = parsePhoneProfile(JSON.parse(serializePhoneProfile(profile)));
+  expect(restored?.pendingLogin?.loginId).toBe("login-123");
+  expect(restored?.pendingLogin?.expiresAt).toBe(null);
+  expect(restored?.pendingLoginCallback?.callbackUrl).toBe("phodex://auth/gpt/callback?code=abc");
+  // An unusable record is dropped instead of producing a half-read login.
+  const broken = parsePhoneProfile({ ...profile, pendingLogin: { macDeviceId: "dev_mac_1" } });
+  expect(broken?.pendingLogin).toBe(undefined);
+  expect(broken?.pendingLoginCallback?.loginId).toBe("login-123");
 });

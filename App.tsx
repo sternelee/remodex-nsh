@@ -1698,17 +1698,22 @@ function App() {
   // is only used once the Mac confirms the task exists.
   effect(() => {
     let cancelled = false;
+    let stopListening: (() => void) | null = null;
     void (async () => {
       const active = phone();
       if (!active) return;
-      const initial = UrlScheme.url();
       const handle = (url: string): void => {
         void (async () => {
           if (cancelled) return;
           try {
             if (await active.receiveGptLoginCallback(url)) {
-              phoneLoginLink.set("");
               phoneLoginCallback.set("");
+              // Offline the call-back is kept, so do not claim the sign-in landed.
+              if (active.pendingGptLoginCallback()) {
+                phoneNotice.set("Call-back saved. Finish the sign-in once the Mac is reachable.");
+                return;
+              }
+              phoneLoginLink.set("");
               phoneLoginState.set("done");
               phoneNotice.set("Signed in.");
               await refreshPhoneAccount();
@@ -1725,13 +1730,15 @@ function App() {
           await openPhoneThread({ id: threadId, title: known?.title ?? threadId });
         })();
       };
-      if (initial) handle(initial);
-      const stop = UrlScheme.on("open", (opened) => handle(opened.url));
-      cancelled = false;
-      return () => stop();
+      // The launch link also arrives as the first `open`, and a link that came
+      // while nothing listened waits for this listener, so subscribing covers both.
+      if (cancelled) return;
+      stopListening = UrlScheme.on("open", (opened) => handle(opened.url));
     })();
     return () => {
       cancelled = true;
+      stopListening?.();
+      stopListening = null;
     };
   });
 
