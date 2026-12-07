@@ -61,7 +61,7 @@ import type { ProjectDirent, ProjectFileSystem } from "./project";
 import { readLatestContextWindowUsage } from "./rollout";
 import type { RolloutFile, RolloutFileSystem } from "./rollout";
 import { composeSanitizedAuthStatusFromSettledResults } from "./account";
-import { createThreadRuntimeSettingsStore } from "./runtime-settings";
+import { createThreadRuntimeSettingsStore, observeThreadSettingsNotification } from "./runtime-settings";
 import { BRIDGE_VERSION } from "./session";
 import type { JsonValue } from "../core/json";
 import { parseJsonObject } from "../core/json";
@@ -1066,6 +1066,10 @@ export async function startDesktopBridge(options: {
     notificationSecret,
     onCodexOutbound: (raw) => {
       pushTracker.handleOutbound(raw);
+      // Codex itself reports settings changes (the Mac's window, a resumed task).
+      // Storing them keeps the phone's composer and the next turn in step; the
+      // store notifies the phone through `remodex/runtimeSettings/updated`.
+      observeThreadSettingsNotification(runtimeSettings, raw);
     },
     account,
     readThreadSettings: (threadId) => runtimeSettings.get(threadId),

@@ -220,10 +220,36 @@ export function createPushNotificationTracker(options: {
     }
   }
 
-  function rememberThreadTitle(params: JsonObject): void {
-    const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
-    const title = typeof params.title === "string" ? params.title.trim() : "";
-    if (threadId && title) threadTitles.set(threadId, title);
+  /** Title spellings the app-server used over time (`extractThreadTitle`). */
+  const TITLE_KEYS = ["threadName", "thread_name", "name", "title"] as const;
+
+  function titleFrom(value: JsonValue | undefined): string {
+    const record = asObject(value);
+    if (!record) return "";
+    for (const key of TITLE_KEYS) {
+      const candidate = record[key];
+      if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    }
+    return "";
+  }
+
+  /**
+   * Remembers a title from any message that names one: a rename, a started
+   * thread, or a `thread/read` row. Without this a push falls back to
+   * "New Thread" even though the task has a name.
+   */
+  function rememberThreadTitle(threadIdValue: unknown, ...sources: Array<JsonValue | undefined>): void {
+    const threadId = typeof threadIdValue === "string" ? threadIdValue.trim() : "";
+    if (!threadId) return;
+    for (const source of sources) {
+      const record = asObject(source);
+      if (!record) continue;
+      const title = titleFrom(record) || titleFrom(record.thread);
+      if (title) {
+        threadTitles.set(threadId, title);
+        return;
+      }
+    }
   }
 
   function runKey(threadId: string, turnId: string | null): string {
@@ -339,8 +365,16 @@ export function createPushNotificationTracker(options: {
           return false;
         case "thread/name/updated":
         case "thread/started":
-          rememberThreadTitle(params);
+        case "thread/resumed":
+        case "thread/name/set": {
+          const thread = asObject(params.thread);
+          const threadId =
+            (typeof params.threadId === "string" && params.threadId) ||
+            (typeof params.thread_id === "string" && params.thread_id) ||
+            (thread && typeof thread.id === "string" ? thread.id : "");
+          rememberThreadTitle(threadId, asObject(parsed.result), params, params.thread);
           return false;
+        }
         case "turn/started": {
           const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
           if (!threadId || isTerminalStatus(readStatus(params))) return false;

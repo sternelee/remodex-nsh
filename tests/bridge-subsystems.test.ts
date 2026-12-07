@@ -415,6 +415,56 @@ test("tracker pushes once per finished turn and never leaks reply text", async (
   expect(tracker.liveRunCount()).toBe(0);
 });
 
+test("a started thread names the push before any rename arrives", async () => {
+  const sent: Array<Record<string, unknown>> = [];
+  const tracker = createPushNotificationTracker({
+    sessionId: "s2",
+    now: () => 0,
+    pushServiceClient: {
+      hasConfiguredBaseUrl: true,
+      async registerDevice() {
+        return { ok: true };
+      },
+      async notifyCompletion(params) {
+        sent.push({ ...params });
+        return { ok: true };
+      },
+    },
+  });
+  // `thread/started` carries the row under `thread`; the title must be picked up
+  // from there, not only from a top-level `title` field.
+  tracker.handleOutbound(
+    JSON.stringify({ method: "thread/started", params: { thread: { id: "t7", title: "Release notes" } } })
+  );
+  tracker.handleOutbound(JSON.stringify({ method: "turn/started", params: { threadId: "t7", turn: { id: "turn7" } } }));
+  tracker.handleOutbound(
+    JSON.stringify({ method: "turn/completed", params: { threadId: "t7", turn: { id: "turn7", status: "completed" } } })
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(sent.length).toBe(1);
+  expect(sent[0]!.title).toBe("Release notes");
+
+  // A rename answered by the bridge (`thread/name/set` result) names it too.
+  tracker.handleOutbound(
+    JSON.stringify({
+      method: "thread/name/updated",
+      params: { threadId: "t8" },
+      result: { thread: { id: "t8", name: "Nightly build" } },
+    })
+  );
+  tracker.handleOutbound(JSON.stringify({ method: "turn/started", params: { threadId: "t8", turn: { id: "turn8" } } }));
+  tracker.handleOutbound(
+    JSON.stringify({ method: "turn/completed", params: { threadId: "t8", turn: { id: "turn8", status: "completed" } } })
+  );
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(sent.length).toBe(2);
+  expect(sent[1]!.title).toBe("Nightly build");
+});
+
 test("tracker reports failures with the failure message", async () => {
   const sent: Array<Record<string, unknown>> = [];
   const tracker = createPushNotificationTracker({

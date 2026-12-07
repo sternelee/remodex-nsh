@@ -125,6 +125,29 @@ export function normalizeThreadSettingsUpdate(
   return settings;
 }
 
+/**
+ * Reads a `thread/settings/updated` notification the app-server emitted and
+ * records it as runtime truth. Returns the stored record, or null when the
+ * message is something else or names no settings.
+ */
+export function observeThreadSettingsNotification(
+  store: Pick<ThreadRuntimeSettingsStore, "observe">,
+  raw: string,
+): ThreadRuntimeSettings | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || parsed.method !== "thread/settings/updated") return null;
+  const params = isRecord(parsed.params) ? parsed.params : {};
+  const threadId = trimmed(params.threadId) || trimmed(params.thread_id);
+  const settings = params.threadSettings ?? params.runtimeSettings ?? params.settings;
+  if (!threadId || !isRecord(settings)) return null;
+  return store.observe(threadId, settings, "runtime");
+}
+
 /** Phone-facing shape: `effort` instead of `reasoningEffort`. */
 export function threadSettingsFromRuntimeSettings(settings: unknown): AnyRecord {
   const patch = runtimeSettingsPatch(settings);
@@ -208,6 +231,13 @@ export interface RuntimeSettingsStoreOptions {
 export interface ThreadRuntimeSettingsStore {
   get(threadId: string): ThreadRuntimeSettings | null;
   commit(threadId: string, params: unknown, options?: { source?: string; turnId?: string }): ThreadRuntimeSettings | null;
+  /**
+   * Records settings the app-server reported for a thread (a `thread/settings/updated`
+   * notification, typically after the Mac's own window changed them). Reader-shaped:
+   * it returns the stored record and never throws, so a write failure cannot
+   * interrupt the live event stream.
+   */
+  observe(threadId: string, settings: unknown, source?: string): ThreadRuntimeSettings | null;
   forget(threadId: string): void;
   snapshot(): Record<string, ThreadRuntimeSettings>;
 }
@@ -289,7 +319,13 @@ export function createThreadRuntimeSettingsStore(
     if (!normalizedThreadId || !VALID_SOURCES.has(source)) return null;
 
     const previous = get(normalizedThreadId);
-    const nextValues = runtimeSettingsPatch(params, { authoritative: source === "runtime" });
+    // A patch carries only what changed, so the stored values stay underneath it —
+    // `runtimeSettingsFromTurnParams` in the original does the same merge, and
+    // without it a phone that sends just `serviceTier` would drop the model.
+    const nextValues = {
+      ...runtimeSettingsPatch(previous ?? {}),
+      ...runtimeSettingsPatch(params, { authoritative: source === "runtime" }),
+    };
     if (Object.keys(nextValues).length === 0) return null;
 
     if (
@@ -325,9 +361,18 @@ export function createThreadRuntimeSettingsStore(
     persist();
   }
 
+  function observe(threadId: string, settings: unknown, source = "runtime"): ThreadRuntimeSettings | null {
+    try {
+      return commit(threadId, settings, { source });
+    } catch {
+      return get(threadId);
+    }
+  }
+
   return {
     get,
     commit,
+    observe,
     forget,
     snapshot: () => cloneSettings(state),
   };

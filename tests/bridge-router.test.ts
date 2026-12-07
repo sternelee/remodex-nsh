@@ -30,6 +30,7 @@ import {
   threadSettingsFromRuntimeSettings,
   createThreadRuntimeSettingsStore,
   enrichThreadRows,
+  observeThreadSettingsNotification,
 } from "../src/bridge/runtime-settings";
 
 interface Harness {
@@ -359,12 +360,68 @@ test("thread runtime settings store commits, dedupes and notifies", () => {
   expect(unchanged?.revision).toBe(2);
   expect(changes.length).toBe(2);
 
-  expect(store.commit("t1", { ignored: true }, { source: "phone" })).toBe(null);
+  // A payload with no recognised setting leaves the stored record untouched and
+  // reports it, matching the original's `runtimeSettingsFromTurnParams` merge.
+  expect(store.commit("t1", { ignored: true }, { source: "phone" })?.model).toBe("gpt-5");
   expect(store.commit("t1", { model: "x" }, { source: "bogus" })).toBe(null);
   expect(store.commit("", { model: "x" }, { source: "phone" })).toBe(null);
   expect(store.snapshot().t1.model).toBe("gpt-5");
   store.forget("t1");
   expect(store.get("t1")).toBe(null);
+});
+
+test("settings Codex reports are observed with the stored values underneath", () => {
+  const changes: string[] = [];
+  const store = createThreadRuntimeSettingsStore({
+    now: () => 5_000,
+    randomId: () => "epoch-2",
+    onChange: (threadId) => changes.push(threadId),
+  });
+  store.commit("t1", { model: "gpt-5", effort: "high", serviceTier: "priority" }, { source: "phone" });
+  // A Mac-side change that only names the speed keeps the stored model and effort.
+  const observed = store.observe("t1", { serviceTier: "default" });
+  expect(observed?.model).toBe("gpt-5");
+  expect(observed?.reasoningEffort).toBe("high");
+  expect(observed?.serviceTier).toBe(null);
+  expect(observed?.source).toBe("runtime");
+  expect(observed?.revision).toBe(2);
+  expect(changes.length).toBe(2);
+  // Reader-shaped: an unusable payload leaves the stored record alone.
+  expect(store.observe("t1", { nothing: true })?.revision).toBe(2);
+  expect(store.observe("t2", { model: "gpt-6" })?.model).toBe("gpt-6");
+});
+
+test("a thread/settings/updated notification from Codex is recorded, other traffic is not", () => {
+  const store = createThreadRuntimeSettingsStore({ now: () => 7_000, randomId: () => "e" });
+  const saved = observeThreadSettingsNotification(
+    store,
+    JSON.stringify({
+      jsonrpc: "2.0",
+      method: "thread/settings/updated",
+      params: { threadId: "t9", threadSettings: { model: "gpt-5.2", reasoningEffort: "medium" } },
+    })
+  );
+  expect(saved?.model).toBe("gpt-5.2");
+  expect(saved?.source).toBe("runtime");
+  expect(store.get("t9")?.reasoningEffort).toBe("medium");
+
+  expect(observeThreadSettingsNotification(store, "not json")).toBe(null);
+  expect(
+    observeThreadSettingsNotification(
+      store,
+      JSON.stringify({ jsonrpc: "2.0", method: "turn/completed", params: { threadId: "t9" } })
+    )
+  ).toBe(null);
+  // The underscore spelling, and the `runtimeSettings` payload key, are both read.
+  expect(
+    observeThreadSettingsNotification(
+      store,
+      JSON.stringify({
+        method: "thread/settings/updated",
+        params: { thread_id: "t10", runtimeSettings: { model: "gpt-6" } },
+      })
+    )?.model
+  ).toBe("gpt-6");
 });
 
 test("runtime settings persist through injected storage and prune old rows", () => {
