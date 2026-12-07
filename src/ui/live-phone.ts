@@ -104,6 +104,18 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    readWorkspaceImage: async (path: string) => ({
+      path,
+      fileName: path.split("/").pop() ?? path,
+      mimeType: "image/png",
+      byteLength: 68,
+      mtimeMs: null,
+      previewMaxPixelDimension: 1600,
+      // A 1x1 transparent PNG, so the preview card has something to show.
+      dataUrl:
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==",
+      notModified: false,
+    }),
     gitStatus: async () => ({
       isRepo: true,
       repoRoot: "/repo",
@@ -154,6 +166,12 @@ export function previewPhoneController(): PhoneUiController {
                 type: "agentMessage",
                 text: "Done — the test now awaits the bridge's settle().",
                 filePath: "/repo/CodexMobile/Bridge.swift",
+              },
+              {
+                id: "p4",
+                type: "fileChange",
+                text: "Screenshot of the pairing sheet",
+                filePath: "/repo/CodexMobile/pairing.png",
               },
             ],
           },

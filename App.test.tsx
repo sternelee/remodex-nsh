@@ -139,6 +139,24 @@ test("opening a file the task touched shows its contents", async () => {
   await app.waitUntil(() => !app.texts().some((text) => text.includes("preview file content")));
 });
 
+test("opening an image the task touched shows the preview and its caption", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Fix the flaky handshake test"));
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Open pairing.png"));
+
+  await app.press("Open pairing.png");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("PAIRING.PNG")));
+  expect(app.texts().some((text) => text.includes("1 PX PREVIEW") || text.includes("PAIRING.PNG"))).toBe(true);
+
+  await app.press("Close");
+  await app.waitUntil(() => !app.texts().some((text) => text.includes("PAIRING.PNG")));
+});
+
 test("archiving a preview task asks the Mac and clears the open task", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

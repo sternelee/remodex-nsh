@@ -726,6 +726,59 @@ test("git status and a stacked action report their phases", async () => {
   bridge.stop();
 });
 
+test("opening an image asks for a bounded preview and skips the payload next time", async () => {
+  const seen: Array<Record<string, JsonValue>> = [];
+  const { bridge, controller } = await rig({
+    extraHandlers: [
+      (request, context) => {
+        if (request.method !== "workspace/readImage") return false;
+        const params = (request.params ?? {}) as Record<string, JsonValue>;
+        seen.push(params);
+        context.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result:
+              typeof params.ifByteLength === "number"
+                ? { path: "/repo/shot.png", notModified: true, byteLength: 90, mtimeMs: 4 }
+                : {
+                    path: "/repo/shot.png",
+                    fileName: "shot.png",
+                    mimeType: "image/png",
+                    byteLength: 90,
+                    mtimeMs: 4,
+                    previewMaxPixelDimension: 1600,
+                    dataBase64: "iVBORw0KGgo=",
+                  },
+          })
+        );
+        return true;
+      },
+    ],
+  });
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  await waitFor(() => controller.snapshot().state === "encrypted");
+
+  const image = await controller.readWorkspaceImage("/repo/shot.png", "/repo");
+  expect(image?.dataUrl).toBe("data:image/png;base64,iVBORw0KGgo=");
+  expect(seen[0]?.maxPixelDimension).toBe(1600);
+  expect(seen[0]?.includeData).toBe(true);
+  expect(seen[0]?.cwd).toBe("/repo");
+
+  const again = await controller.readWorkspaceImage("/repo/shot.png", "/repo", {
+    ifByteLength: 90,
+    ifMtimeMs: 4,
+    ifPreviewMaxPixelDimension: 1600,
+  });
+  expect(again?.notModified).toBe(true);
+  expect(again?.dataUrl).toBe("");
+  expect(seen[1]?.ifPreviewMaxPixelDimension).toBe(1600);
+  expect(seen[1]?.ifMtimeMs).toBe(4);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("plan mode support is probed once and cached", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

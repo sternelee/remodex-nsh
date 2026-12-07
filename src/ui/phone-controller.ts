@@ -15,6 +15,11 @@ import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
 import { filePreviewFrom, type PhoneFilePreview } from "./phone-file-preview";
 import {
+  IMAGE_PREVIEW_MAX_PIXEL_DIMENSION,
+  imagePreviewFrom,
+  type PhoneImagePreview,
+} from "./phone-images";
+import {
   applyGitProgress,
   GIT_STACKED_PROGRESS_METHOD as STACKED_PROGRESS_METHOD,
   gitAction,
@@ -198,6 +203,12 @@ export interface PhoneUiController {
     cwd: string,
     memo?: { ifByteLength: number; ifMtimeMs?: number }
   ): Promise<PhoneFilePreview | null>;
+  /** Opens an image the turn touched, downscaled by the Mac for the timeline. */
+  readWorkspaceImage(
+    path: string,
+    cwd: string,
+    memo?: { ifByteLength: number; ifMtimeMs?: number; ifPreviewMaxPixelDimension?: number }
+  ): Promise<PhoneImagePreview | null>;
   revertPreview(cwd: string, forwardPatch: string): Promise<PhoneRevertPreview>;
   revertApply(cwd: string, forwardPatch: string): Promise<PhoneRevertResult>;
   /**
@@ -651,6 +662,27 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         params as unknown as JsonValue
       )) as JsonValue;
       return filePreviewFrom(value, path);
+    },
+    readWorkspaceImage: async (path: string, cwd: string, memo) => {
+      const current = requireSession("Opening the image");
+      const params: Record<string, JsonValue> = {
+        path,
+        includeData: true,
+        maxPixelDimension: IMAGE_PREVIEW_MAX_PIXEL_DIMENSION,
+      };
+      if (cwd) params.cwd = cwd;
+      if (memo) {
+        params.ifByteLength = memo.ifByteLength;
+        if (typeof memo.ifMtimeMs === "number") params.ifMtimeMs = memo.ifMtimeMs;
+        if (typeof memo.ifPreviewMaxPixelDimension === "number") {
+          params.ifPreviewMaxPixelDimension = memo.ifPreviewMaxPixelDimension;
+        }
+      }
+      const value = (await current.rpc.request(
+        "workspace/readImage",
+        params as unknown as JsonValue
+      )) as JsonValue;
+      return imagePreviewFrom(value, path);
     },
     revertPreview: async (cwd: string, forwardPatch: string) => {
       const current = requireSession("Checking the revert");

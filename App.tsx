@@ -1,4 +1,4 @@
-import { Clipboard, Picker, Scroll, Text, View, effect, mount, platform, signal } from "nsh";
+import { Clipboard, Image, Picker, Scroll, Text, View, effect, mount, platform, signal } from "nsh";
 import { Button, DiffView, Editor, Select, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
@@ -34,6 +34,13 @@ import {
   type PhoneGitStatus,
   type TurnGitActionKind,
 } from "./src/ui/phone-git";
+import {
+  IMAGE_PREVIEW_MAX_PIXEL_DIMENSION as _imageMax,
+  imagePreviewCaption,
+  imagePreviewMemo,
+  previewFallbackNotice,
+  previewKind,
+} from "./src/ui/phone-images";
 import {
   previewBody,
   previewFooter,
@@ -280,6 +287,11 @@ function App() {
   const phoneMentionQuery = signal("");
   const phoneFile = signal<{ header: string; text: string; footer: string; path: string } | null>(null);
   const phoneFileMemos = new Map<string, { ifByteLength: number; ifMtimeMs?: number }>();
+  const phoneImageView = signal<{ path: string; caption: string; dataUrl: string } | null>(null);
+  const phoneImageMemos = new Map<
+    string,
+    { ifByteLength: number; ifMtimeMs?: number; ifPreviewMaxPixelDimension?: number }
+  >();
   const phonePlanSupported = signal(true);
   // The Mac's live `model/list`; empty until the first task opens, so the
   // picker falls back to the built-in list until the catalog arrives.
@@ -1192,8 +1204,29 @@ function App() {
     const selected = phoneSelected();
     if (!active || !selected) return;
     const cwd = modelThreadCwd(selected.id);
+    const kind = previewKind(path);
+    if (kind === "none") {
+      phoneNotice.set(previewFallbackNotice(path));
+      return;
+    }
     busy.set(true);
     try {
+      if (kind === "image") {
+        const memo = phoneImageMemos.get(`${selected.id}:${path}`);
+        const image = await active.readWorkspaceImage(path, cwd, memo);
+        if (!image) {
+          phoneNotice.set("The Mac did not send this image.");
+          return;
+        }
+        phoneImageMemos.set(`${selected.id}:${path}`, imagePreviewMemo(image));
+        phoneFile.set(null);
+        phoneImageView.set({
+          path: image.path,
+          caption: imagePreviewCaption(image),
+          dataUrl: image.dataUrl,
+        });
+        return;
+      }
       const memo = phoneFileMemos.get(`${selected.id}:${path}`);
       const preview = await active.readWorkspaceFile(path, cwd, memo);
       if (!preview) {
@@ -1201,6 +1234,7 @@ function App() {
         return;
       }
       phoneFileMemos.set(`${selected.id}:${path}`, previewMemo(preview));
+      phoneImageView.set(null);
       const body = previewBody(preview);
       phoneFile.set({
         path: preview.path,
@@ -1901,6 +1935,17 @@ function App() {
                   <Text class="text-[11px] text-muted-foreground">{selected.status}</Text>
                   {selected.rows.length === 0 ? (
                     <Text class="text-xs text-muted-foreground">no readable turns</Text>
+                  ) : null}
+                  {phoneImageView() ? (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                      <View class="flex-row items-center justify-between gap-2">
+                        <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
+                          {phoneImageView()?.caption ?? ""}
+                        </Text>
+                        <ActionButton label="Close" onPress={() => phoneImageView.set(null)} disabled={busy()} />
+                      </View>
+                      <Image src={phoneImageView()?.dataUrl ?? ""} />
+                    </View>
                   ) : null}
                   {phoneFile() ? (
                     <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
