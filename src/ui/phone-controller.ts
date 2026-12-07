@@ -13,6 +13,12 @@ import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "..
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import {
+  revertPreviewFrom,
+  revertResultFrom,
+  type PhoneRevertPreview,
+  type PhoneRevertResult,
+} from "./phone-revert";
+import {
   normalizeModelList,
   supportsPlanCollaborationMode,
   type PhoneModelOption,
@@ -164,6 +170,12 @@ export interface PhoneUiController {
   skills(cwds?: string[], forceReload?: boolean): Promise<PhoneSkill[]>;
   /** `plugin/list`, narrowed to the plugins that can be mentioned. */
   plugins(cwds?: string[], forceReload?: boolean): Promise<PhonePlugin[]>;
+  /**
+   * Preview and apply a reverse patch for a turn's diff. The bridge does the
+   * git work; the phone only decides which diff and asks twice.
+   */
+  revertPreview(cwd: string, forwardPatch: string): Promise<PhoneRevertPreview>;
+  revertApply(cwd: string, forwardPatch: string): Promise<PhoneRevertResult>;
   /**
    * Whether this runtime advertises plan mode (`collaborationMode/list`). The
    * original probes it after the socket is usable and keeps trying regardless,
@@ -572,6 +584,22 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const decoded = decodePlugins(value);
       if (decoded === null) throw new Error("plugin/list response missing marketplaces");
       return mentionablePlugins(decoded);
+    },
+    revertPreview: async (cwd: string, forwardPatch: string) => {
+      const current = requireSession("Checking the revert");
+      const value = (await current.rpc.request("workspace/revertPatchPreview", {
+        cwd,
+        forwardPatch,
+      } as unknown as JsonValue)) as JsonValue;
+      return revertPreviewFrom(value);
+    },
+    revertApply: async (cwd: string, forwardPatch: string) => {
+      const current = requireSession("Reverting");
+      const value = (await current.rpc.request("workspace/revertPatchApply", {
+        cwd,
+        forwardPatch,
+      } as unknown as JsonValue)) as JsonValue;
+      return revertResultFrom(value);
     },
     planModeSupported: async (force = false) => {
       if (planSupport !== null && !force) return planSupport;

@@ -104,6 +104,14 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    revertPreview: async () => ({
+      canRevert: true,
+      affectedFiles: ["src/ui/live-phone.ts"],
+      conflicts: [],
+      unsupportedReasons: [],
+      stagedFiles: [],
+    }),
+    revertApply: async () => ({ success: true, revertedFiles: ["src/ui/live-phone.ts"], conflicts: [], unsupportedReasons: [], stagedFiles: [] }),
     planModeSupported: async () => true,
     skills: async () => [],
     plugins: async () => [],

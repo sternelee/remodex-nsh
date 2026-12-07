@@ -3,9 +3,11 @@
 
 import { expect, test } from "nsh/test";
 import { createBridgeSession } from "../src/bridge/session";
+import type { BridgeHandler } from "../src/bridge/router";
 import { createMemoryRelay } from "../src/client/memory-relay";
 import { createMemoryProfileStore } from "../src/client/profile";
 import type { JsonValue } from "../src/core/json";
+import { revertSummary } from "../src/ui/phone-revert";
 import { createPhoneController } from "../src/ui/phone-controller";
 import { generateDeviceIdentity } from "../src/secure/keys";
 
@@ -36,7 +38,12 @@ async function waitFor(check: () => boolean, timeoutMs = 3_000): Promise<void> {
   }
 }
 
-async function rig(options: { commitThreadSettings?: (threadId: string, params: Record<string, unknown>) => Promise<unknown> } = {}) {
+async function rig(
+  options: {
+    commitThreadSettings?: (threadId: string, params: Record<string, unknown>) => Promise<unknown>;
+    extraHandlers?: BridgeHandler[];
+  } = {}
+) {
   const relay = createMemoryRelay();
   const mac = await generateDeviceIdentity("dev_mac_controller");
   const codex = fakeCodex();
@@ -49,6 +56,7 @@ async function rig(options: { commitThreadSettings?: (threadId: string, params: 
     codex: codex.io,
     account: { readStatus: async () => ({ status: "authenticated", email: "dev@example.com" }) },
     commitThreadSettings: options.commitThreadSettings as never,
+    extraHandlers: options.extraHandlers,
   });
   bridge.start();
   const store = createMemoryProfileStore();
@@ -530,6 +538,53 @@ test("only mentionable plugins come back from plugin/list", async () => {
   });
   const plugins = await pending;
   expect(plugins.map((entry) => entry.name)).toEqual(["pr-review", "default-plugin"]);
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("reverting a turn's diff goes through the bridge's preview and apply", async () => {
+  const seen: Array<{ method: string; params: Record<string, JsonValue> }> = [];
+  // The rig has no workspace handler, so answer the two methods here.
+  const { bridge, controller } = await rig({
+    extraHandlers: [
+      (request, context) => {
+        if (request.method !== "workspace/revertPatchPreview" && request.method !== "workspace/revertPatchApply") {
+          return false;
+        }
+        seen.push({ method: request.method, params: (request.params ?? {}) as Record<string, JsonValue> });
+        const preview = request.method === "workspace/revertPatchPreview";
+        context.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: preview
+              ? { canRevert: true, affectedFiles: ["src/a.ts"], conflicts: [], unsupportedReasons: [], stagedFiles: [] }
+              : { success: true, revertedFiles: ["src/a.ts"], conflicts: [], unsupportedReasons: [], stagedFiles: [] },
+          })
+        );
+        return true;
+      },
+    ],
+  });
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  await waitFor(() => controller.snapshot().state === "encrypted");
+
+  const patch = "diff --git a/src/a.ts b/src/a.ts\n";
+  const preview = await controller.revertPreview("/repo", patch);
+  expect(preview.canRevert).toBe(true);
+  expect(preview.affectedFiles).toEqual(["src/a.ts"]);
+
+  const result = await controller.revertApply("/repo", patch);
+  expect(result.success).toBe(true);
+  expect(revertSummary(result)).toBe("Reverted 1 file: src/a.ts.");
+
+  expect(seen.map((entry) => entry.method)).toEqual([
+    "workspace/revertPatchPreview",
+    "workspace/revertPatchApply",
+  ]);
+  expect(seen[0]?.params.cwd).toBe("/repo");
+  expect(seen[0]?.params.forwardPatch).toBe(patch);
 
   controller.stop();
   bridge.stop();

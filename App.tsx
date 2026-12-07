@@ -24,6 +24,11 @@ import {
 } from "./src/ui/phone-models";
 import type { PhoneModelOption } from "./src/ui/phone-models";
 import {
+  diffForTurn,
+  revertBlockReason,
+  revertSummary,
+} from "./src/ui/phone-revert";
+import {
   pluginMatchesQuery,
   resolveMentionTokens,
   skillLabel,
@@ -241,6 +246,9 @@ function App() {
     plan: PhonePlanRow[];
     status: string;
     settings: Array<{ label: string; value: string }>;
+    /** The turn whose diff the revert button would undo, when one is captured. */
+    revertTurnId: string | null;
+    revertDiff: string;
   } | null>(null);
   const phoneSearch = signal("");
   const phoneSteer = signal("");
@@ -745,6 +753,11 @@ function App() {
         plan: phonePlanRows(model),
         status: phoneStatusLine(model),
         settings: phoneSettingLabels(model),
+        revertTurnId: lastTurnId(),
+        revertDiff: diffForTurn(
+          model.diffs().map((entry) => ({ turnId: entry.turnId, diff: entry.diff })),
+          lastTurnId()
+        ),
       });
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
@@ -1092,6 +1105,39 @@ function App() {
     try {
       await active.compactThread(thread.id);
       phoneNotice.set(`Compacting ${thread.title}.`);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Asks the bridge whether the task's last diff can be undone, then does it. */
+  async function revertPhoneChanges(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    const diff = selected.revertDiff;
+    if (!diff.trim()) {
+      phoneNotice.set("No captured diff to undo for this task yet.");
+      return;
+    }
+    const cwd = modelThreadCwd(selected.id);
+    if (!cwd) {
+      phoneNotice.set("This task has no local working directory to revert.");
+      return;
+    }
+    busy.set(true);
+    try {
+      const preview = await active.revertPreview(cwd, diff);
+      if (!preview.canRevert) {
+        phoneNotice.set(`Cannot undo — ${revertBlockReason(preview)}`);
+        return;
+      }
+      const result = await active.revertApply(cwd, diff);
+      phoneNotice.set(revertSummary(result));
+      // The diff is spent once it has been reverse-applied.
+      if (result.success) await openPhoneThread({ id: selected.id, title: selected.title });
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -1868,6 +1914,11 @@ function App() {
                         if (open) void compactPhoneThread({ id: open.id, title: open.title });
                       }}
                       disabled={busy()}
+                    />
+                    <ActionButton
+                      label="Undo changes"
+                      onPress={() => void revertPhoneChanges()}
+                      disabled={busy() || !selected.revertDiff.trim()}
                     />
                   </View>
                   <Editor
