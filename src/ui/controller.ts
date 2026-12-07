@@ -52,6 +52,8 @@ export function previewController(): BridgeController {
       cwd: "/Users/dev/Codex/remodex",
       updatedAt: null,
       updatedLabel: "now",
+      automationSource: null,
+      worktreeOriginPath: null,
     },
     {
       id: "thread_preview_2",
@@ -60,6 +62,8 @@ export function previewController(): BridgeController {
       cwd: "/Users/dev/Codex/remodex",
       updatedAt: null,
       updatedLabel: "today",
+      automationSource: "scheduled",
+      worktreeOriginPath: null,
     },
   ];
   const settings: BridgeControllerSettings = {

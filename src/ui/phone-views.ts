@@ -1,8 +1,10 @@
 // Presentation helpers for the phone screens. Kept pure so the layout can be
 // tested without a host: the screens only map these rows into views.
 
-import type { ThreadMessage, ThreadModel, ThreadSummary } from "../client/thread-model";
+import type { ThreadMessage, ThreadModel } from "../client/thread-model";
 import { messagePreview } from "../client/thread-model";
+import type { ThreadSummary } from "./state";
+import { threadProjectGroupKey, threadProjectGroupPath } from "./state";
 
 const KIND_LABELS: Record<string, string> = {
   chat: "CODEX",
@@ -63,6 +65,23 @@ export interface PhoneTaskRow {
   title: string;
   preview: string;
   updatedLabel: string;
+  /** The section header the row belongs to, as the iPhone app groups them. */
+  projectLabel: string;
+  /** "Automation" / "PR fix" for rows a desktop automation started. */
+  sourceLabel: string | null;
+}
+
+const AUTOMATION_SOURCE_LABELS: Record<string, string> = {
+  scheduled: "Automation",
+  pullRequestFix: "PR fix",
+};
+
+/** The last path component, which is what a project section is named after. */
+function projectLabelFor(thread: ThreadSummary): string {
+  const groupPath = threadProjectGroupPath(thread);
+  if (!groupPath) return "No project";
+  const segments = groupPath.split("/").filter(Boolean);
+  return segments[segments.length - 1] ?? groupPath;
 }
 
 export function phoneTaskRows(threads: ThreadSummary[], query = ""): PhoneTaskRow[] {
@@ -71,14 +90,49 @@ export function phoneTaskRows(threads: ThreadSummary[], query = ""): PhoneTaskRo
     .filter((thread) => {
       if (!needle) return true;
       const title = (thread.title ?? "").toLowerCase();
-      return title.includes(needle);
+      return title.includes(needle) || projectLabelFor(thread).toLowerCase().includes(needle);
     })
     .map((thread) => ({
       id: thread.id,
       title: thread.title?.trim() || "Untitled task",
-      preview: messagePreview([]) || (thread.cwd ?? ""),
+      // The row's own preview comes from app-server; the cwd is the fallback the
+      // iPhone app shows when a task has not said anything yet.
+      preview: thread.preview?.trim() || messagePreview([]) || (thread.cwd ?? ""),
       updatedLabel: thread.updatedAt ? "" : "",
+      projectLabel: projectLabelFor(thread),
+      sourceLabel: thread.automationSource
+        ? (AUTOMATION_SOURCE_LABELS[thread.automationSource] ?? null)
+        : null,
     }));
+}
+
+export interface PhoneTaskGroup {
+  /** The checkout the section stands for; managed worktrees fold into it. */
+  groupPath: string;
+  label: string;
+  rows: PhoneTaskRow[];
+}
+
+/**
+ * Sections the task list by project the way the iPhone sidebar does: a thread
+ * cut from a Codex-managed worktree lands under the checkout it came from, so
+ * one repo never shows up as two look-alike projects.
+ */
+export function phoneTaskGroups(threads: ThreadSummary[], query = ""): PhoneTaskGroup[] {
+  const groups = new Map<string, PhoneTaskGroup>();
+  const rowIds = new Set(phoneTaskRows(threads, query).map((row) => row.id));
+  for (const thread of threads) {
+    if (!rowIds.has(thread.id)) continue;
+    const groupPath = threadProjectGroupKey(thread);
+    const existing = groups.get(groupPath);
+    if (existing) {
+      existing.rows.push(...phoneTaskRows([thread], ""));
+      continue;
+    }
+    const [row] = phoneTaskRows([thread], "");
+    groups.set(groupPath, { groupPath, label: row.projectLabel, rows: [row] });
+  }
+  return [...groups.values()].sort((lhs, rhs) => lhs.label.localeCompare(rhs.label));
 }
 
 export function phoneStatusLine(model: ThreadModel): string {

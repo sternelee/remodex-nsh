@@ -96,6 +96,10 @@ test("phone tasks screen lists the preview tasks and its prompt box", async () =
   await app.press("Tasks");
   await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
   expect(app.texts()).toContain("Fix the flaky handshake test");
+  // Task rows are grouped by project, like the iPhone sidebar; the second preview
+  // task is a PR-fix automation run, so it carries a source label.
+  expect(app.texts()).toContain("REMODEX");
+  expect(app.texts()).toContain("PR fix");
 
   await app.press("Fix the flaky handshake test");
   await app.waitUntil(() => app.texts().some((text) => text === "Send to Codex"));

@@ -148,7 +148,7 @@ code means "someone else owns this session". Send calls made while offline queue
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (271 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (279 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -177,6 +177,7 @@ code means "someone else owns this session". Send calls made while offline queue
 | revert | `workspace/revertPatchPreview`, `revertPatchApply`, `revertPatchBatchPreview`, `revertPatchBatchApply` (refuses binary/rename/mode-only patches and staged targets; reverse `git apply --3way` with a plain fallback; batch previews run in a sandbox repo and apply restores a file backup if a step fails) |
 | project | `project/quickLocations`, `projectlessRoots`, `listDirectory`, `searchDirectories`, `validatePath`, `createDirectory` |
 | context | `thread/contextWindow/read` (token usage from `~/.codex/sessions/**/*.jsonl`) |
+| thread rows | every `thread/list` / `thread/read` / `thread/resume` reply is annotated with `forkedFromId` / `threadSource` read from the rollout's first `session_meta` line (bounded 256 KiB head, LRU-cached; only blanks are filled) and, for rows under `~/.codex/worktrees/<token>/<repo>`, `worktreeOriginPath` derived from that worktree's `.git` file, so the phone groups worktree chats under their source checkout |
 
 Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through) is forwarded to `codex app-server` with the phone's request id preserved. `git/transferManagedHandoff` is handled locally by `src/bridge/handoff.ts`, which transfers the managed worktree as a patch plus untracked files instead of relying on the private desktop IPC. Server-initiated requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) are forwarded to the phone untouched, and the phone answers them with a JSON-RPC *result* carrying the same id (`src/client/phone-session.ts` → `respondToRequest`).
 

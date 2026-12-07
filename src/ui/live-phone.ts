@@ -76,6 +76,8 @@ export function previewPhoneController(): PhoneUiController {
       cwd: "~/code/remodex",
       updatedAt: null,
       updatedLabel: "preview",
+      automationSource: null,
+      worktreeOriginPath: null,
     },
     {
       id: "preview-thread-2",
@@ -84,6 +86,8 @@ export function previewPhoneController(): PhoneUiController {
       cwd: "~/code/remodex",
       updatedAt: null,
       updatedLabel: "preview",
+      automationSource: "pullRequestFix" as const,
+      worktreeOriginPath: null,
     },
   ];
   return {

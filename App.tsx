@@ -13,7 +13,7 @@ import {
   phonePlanRows,
   phoneSettingLabels,
   phoneStatusLine,
-  phoneTaskRows,
+  phoneTaskGroups,
 } from "./src/ui/phone-views";
 import type { PhoneMessageRow, PhonePlanRow } from "./src/ui/phone-views";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
@@ -1380,15 +1380,25 @@ function App() {
                 placeholder="Search tasks…"
                 onChange={(event: { value: string }) => phoneSearch.set(event.value)}
               />
-              {phoneTaskRows(phoneThreads(), phoneSearch()).map((thread) => (
-                <View
-                  class="gap-1 rounded-(--radius) border border-border bg-card p-3"
-                  role="button"
-                  accessibilityLabel={thread.title}
-                  onPress={() => void openPhoneThread(thread)}
-                >
-                  <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
-                  <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>
+              {phoneTaskGroups(phoneThreads(), phoneSearch()).map((group) => (
+                <View class="gap-1">
+                  <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{group.label}</Text>
+                  {group.rows.map((thread) => (
+                    <View
+                      class="gap-1 rounded-(--radius) border border-border bg-card p-3"
+                      role="button"
+                      accessibilityLabel={thread.title}
+                      onPress={() => void openPhoneThread(thread)}
+                    >
+                      <View class="flex-row items-center gap-2">
+                        <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
+                        {thread.sourceLabel ? (
+                          <Text class="text-[10px] text-muted-foreground">{thread.sourceLabel}</Text>
+                        ) : null}
+                      </View>
+                      <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>
+                    </View>
+                  ))}
                 </View>
               ))}
               <View class="flex-row gap-2">

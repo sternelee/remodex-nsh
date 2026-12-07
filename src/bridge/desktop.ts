@@ -29,6 +29,12 @@ import { createPetOperations } from "./pet";
 import type { PetFileSystem } from "./pet";
 import { createVoiceOperations } from "./voice";
 import { createHandoffOperations } from "./handoff";
+import {
+  createThreadProvenanceEnricher,
+  createWorktreeOriginEnricher,
+  managedWorktreeRoots,
+} from "./thread-meta";
+import type { ThreadMetaFileSystem } from "./thread-meta";
 import { createOpencodeRuntime } from "./opencode";
 import {
   createPushNotificationTracker,
@@ -899,6 +905,32 @@ export async function startDesktopBridge(options: {
     },
   });
 
+  // Rollout heads and worktree `.git` files are tiny, so the enrichers read them
+  // through nsh's file API and cache one answer per thread / cwd.
+  const threadMetaFs: ThreadMetaFileSystem = {
+    readHead: async (path, maxBytes) => {
+      // nsh's fs has no bounded read, so the file is read whole and sliced; a
+      // rollout bigger than 64 MiB fails here and the row is left as Codex sent it.
+      const text = await readFile(path, "utf8");
+      return text.length > maxBytes ? text.slice(0, maxBytes) : text;
+    },
+    readText: (path) => readFile(path, "utf8"),
+    isDirectory: async (path) => {
+      try {
+        return (await stat(path)).isDirectory();
+      } catch {
+        return false;
+      }
+    },
+  };
+  const codexHome = joinPath(homeDir, ".codex");
+  const worktreesRoots = managedWorktreeRoots(codexHome);
+  const provenanceEnricher = createThreadProvenanceEnricher({ fs: threadMetaFs });
+  const worktreeOriginEnricher = createWorktreeOriginEnricher({
+    fs: threadMetaFs,
+    worktreesRoots,
+  });
+
   // Subsystems the phone drives that are not Codex RPC: pets, voice, pushes,
   // OpenCode, and managed-worktree handoff.
   const pet = createPetOperations({ fs: createNshPetFileSystem(), codexHome: joinPath(homeDir, ".codex") });
@@ -1037,6 +1069,8 @@ export async function startDesktopBridge(options: {
     },
     account,
     readThreadSettings: (threadId) => runtimeSettings.get(threadId),
+    provenanceEnricher,
+    worktreeOriginEnricher,
     commitThreadSettings: async (threadId, params) => {
       const snapshot = runtimeSettings.commit(threadId, params, { source: "phone" });
       return snapshot ? { runtimeSettings: snapshot } : null;

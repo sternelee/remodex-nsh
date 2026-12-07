@@ -11,9 +11,13 @@ import {
   stampLogLine,
   summarizeConnection,
   summarizePairingPayload,
+  threadAutomationSource,
+  threadProjectGroupKey,
+  threadProjectGroupPath,
 } from "../src/ui/state";
 import { previewController, PREVIEW_NOTICE } from "../src/ui/controller";
 import { threadMessageLines } from "../src/ui/state";
+import { phoneTaskGroups, phoneTaskRows } from "../src/ui/phone-views";
 
 const NOW = 1_766_000_000_000;
 
@@ -174,4 +178,74 @@ test("turn ids are read from either result shape", () => {
   expect(readTurnId({ turn: { id: "turn-7" } })).toBe("turn-7");
   expect(readTurnId({ turn: {} })).toBe(null);
   expect(readTurnId(null)).toBe(null);
+});
+
+test("thread rows keep the provenance the bridge attaches", () => {
+  const threads = normalizeThreadList({
+    data: [
+      {
+        id: "th-automation",
+        title: "Nightly triage",
+        threadSource: "automation",
+        worktreeOriginPath: "/work/remodex",
+        cwd: "/Users/me/.codex/worktrees/tok/remodex",
+      },
+      {
+        id: "th-pr-fix",
+        title: "Fix the release build",
+        threadSource: "pull_request_fix_automation",
+        cwd: "/work/remodex",
+      },
+      { id: "th-plain", title: "Plain task", cwd: "/work/other" },
+    ],
+  }, NOW);
+
+  expect(threads[0]?.automationSource).toBe("scheduled");
+  // A managed worktree groups under the checkout it was cut from…
+  expect(threadProjectGroupPath(threads[0]!)).toBe("/work/remodex");
+  expect(threadProjectGroupKey(threads[0]!)).toBe("/work/remodex");
+  expect(threads[1]?.automationSource).toBe("pullRequestFix");
+  expect(threadProjectGroupPath(threads[1]!)).toBe("/work/remodex");
+  // …so one repo never shows up as two look-alike projects.
+  expect(threadProjectGroupKey(threads[1]!)).toBe(threadProjectGroupKey(threads[0]!));
+  expect(threads[2]?.automationSource).toBe(null);
+  expect(threadProjectGroupKey(threads[2]!)).toBe("/work/other");
+  // Unknown or missing sources stay unnamed rather than guessing a badge.
+  expect(threadAutomationSource("desktop")).toBe(null);
+  expect(threadAutomationSource(undefined)).toBe(null);
+  expect(threadAutomationSource(" AUTOMATION ")).toBe("scheduled");
+});
+
+test("task rows group by project and label automation runs", () => {
+  const threads = normalizeThreadList({
+    data: [
+      {
+        id: "th-wt",
+        title: "Worktree chat",
+        cwd: "/Users/me/.codex/worktrees/tok/remodex",
+        worktreeOriginPath: "/work/remodex",
+      },
+      { id: "th-main", title: "Main chat", cwd: "/work/remodex" },
+      {
+        id: "th-auto",
+        title: "Nightly triage",
+        cwd: "/work/remodex",
+        threadSource: "automation",
+      },
+      { id: "th-plain", title: "Untitled", cwd: "/work/other" },
+    ],
+  }, NOW);
+
+  const groups = phoneTaskGroups(threads);
+  expect(groups.map((group) => group.label)).toEqual(["other", "remodex"]);
+  const remodex = groups.find((group) => group.label === "remodex")!;
+  // The worktree chat folds into the checkout it was cut from.
+  expect(remodex.rows.map((row) => row.title)).toEqual(["Worktree chat", "Main chat", "Nightly triage"]);
+  expect(remodex.rows.find((row) => row.id === "th-auto")?.sourceLabel).toBe("Automation");
+  expect(remodex.rows.find((row) => row.id === "th-main")?.sourceLabel).toBe(null);
+
+  // Search matches the project as well as the title.
+  expect(phoneTaskRows(threads, "remodex").length).toBe(3);
+  expect(phoneTaskRows(threads, "nightly").map((row) => row.id)).toEqual(["th-auto"]);
+  expect(phoneTaskGroups(threads, "nightly").map((group) => group.label)).toEqual(["remodex"]);
 });

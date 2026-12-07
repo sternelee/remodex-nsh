@@ -16,6 +16,7 @@ import type { PairingPayload } from "../src/secure/protocol";
 import type { RelaySocketLike } from "../src/relay/client";
 import { createGitOperations } from "../src/bridge/git";
 import { createThreadRuntimeSettingsStore } from "../src/bridge/runtime-settings";
+import { createThreadProvenanceEnricher, createWorktreeOriginEnricher } from "../src/bridge/thread-meta";
 import { createGitHandler } from "../src/bridge/local-handlers";
 
 interface CapturedRelay {
@@ -417,4 +418,78 @@ test("thread/list replies hand the phone the stored runtime settings", async () 
   expect(reply.result.data[0].model).toBe("gpt-5");
   expect(reply.result.data[1].runtimeSettings).toBe(undefined);
   expect(relay.toPhone.length).toBe(before + 1);
+});
+
+test("the bridge annotates thread rows with provenance and worktree origin before relaying", async () => {
+  const macIdentity = (await generateDeviceIdentity("dev_mac_meta")).identity;
+  const phoneIdentity = (await generateDeviceIdentity("dev_phone_meta")).identity;
+  const relay = captureRelay();
+  const codex = fakeCodex();
+  const fs = {
+    readHead: (path: string, _maxBytes: number) =>
+      Promise.resolve(path.includes("th-9")
+        ? `${JSON.stringify({ type: "session_meta", payload: { id: "th-9", forked_from_id: "th-1", thread_source: "automation" } })}\n`
+        : ""),
+    readText: (path: string) =>
+      path.endsWith("/worktrees/tok/repo/.git")
+        ? Promise.resolve("gitdir: /work/repo/.git/worktrees/repo\n")
+        : Promise.reject(new Error("ENOENT")),
+    isDirectory: () => Promise.resolve(false),
+  };
+  const worktreesRoots = ["/home/.codex/worktrees"];
+  const session = createBridgeSession({
+    sessionId: "sess-meta",
+    relayUrl: "wss://relay.example.com",
+    displayName: "Mac",
+    identity: macIdentity,
+    codex: codex.io,
+    connector: relay.connector,
+    account: { readStatus: () => Promise.resolve(null) },
+    provenanceEnricher: createThreadProvenanceEnricher({ fs }),
+    worktreeOriginEnricher: createWorktreeOriginEnricher({ fs, worktreesRoots }),
+    now: () => 1_700_000_000_000,
+    startWarm: true,
+  });
+  session.start();
+  const pairing = JSON.parse(session.pairingPayloadText()) as PairingPayload;
+  const pending = await startPhoneHandshake({
+    pairing,
+    identity: phoneIdentity,
+    phoneDeviceId: phoneIdentity.deviceId,
+    now: 1_700_000_000_000,
+  });
+  await session.handleRelayFrame(JSON.stringify(pending.clientHello));
+  await session.settle();
+  const completed = await finishPhoneHandshake(
+    pending,
+    JSON.parse(relay.toPhone[relay.toPhone.length - 1]),
+    phoneIdentity,
+    1_700_000_000_000,
+  );
+  const channel = createPhoneChannel(completed);
+  await session.handleRelayFrame(JSON.stringify(completed.clientAuth));
+  await session.settle();
+  await session.handleRelayFrame(JSON.stringify(buildResumeState(completed, 0)));
+  await session.settle();
+
+  const envelope = await channel.encryptText(JSON.stringify({ id: 21, method: "thread/list", params: {} }));
+  await session.handleRelayFrame(JSON.stringify(envelope));
+  await session.settle();
+  codex.emit(JSON.stringify({
+    id: 21,
+    result: {
+      data: [
+        { id: "th-9", path: "/sessions/th-9.jsonl", cwd: "/home/.codex/worktrees/tok/repo" },
+        { id: "th-10", path: "/sessions/th-10.jsonl", cwd: "/work/plain" },
+      ],
+    },
+  }));
+  await session.settle();
+
+  const reply = JSON.parse((await channel.decryptEnvelope(JSON.parse(relay.toPhone[relay.toPhone.length - 1]))).payloadText);
+  expect(reply.result.data[0].forkedFromId).toBe("th-1");
+  expect(reply.result.data[0].threadSource).toBe("automation");
+  expect(reply.result.data[0].worktreeOriginPath).toBe("/work/repo");
+  expect(reply.result.data[1].forkedFromId).toBe(undefined);
+  expect(reply.result.data[1].worktreeOriginPath).toBe(undefined);
 });

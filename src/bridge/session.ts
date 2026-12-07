@@ -29,6 +29,8 @@ import type { JsonValue } from "../core/json";
 export const BRIDGE_VERSION = "4.0.0";
 import type { BridgeHandler } from "./router";
 import { enrichThreadRows } from "./runtime-settings";
+import { isThreadRowMethod } from "./thread-meta";
+import type { ThreadProvenanceEnricher, WorktreeOriginEnricher } from "./thread-meta";
 import type { ThreadRuntimeSettings } from "./runtime-settings";
 
 export interface BridgeCodexIo {
@@ -64,6 +66,10 @@ export interface BridgeSessionOptions {
   trustedPhoneDeviceId?: string;
   trustedPhonePublicKey?: string;
   account: AccountStatusReader;
+  /** Fills fork provenance the app-server drops from thread rows. */
+  provenanceEnricher?: ThreadProvenanceEnricher;
+  /** Groups Codex-managed worktree threads under the checkout they came from. */
+  worktreeOriginEnricher?: WorktreeOriginEnricher;
   /** Reads the stored next-turn settings the phone should see on thread rows. */
   readThreadSettings?: (threadId: string) => ThreadRuntimeSettings | null;
   /** Persists a phone-driven runtime-settings change for one thread. */
@@ -340,6 +346,12 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     await relay?.send(wire);
   }
 
+  function trackWork<T>(work: Promise<T>): Promise<T> {
+    pendingWork.add(work);
+    void work.then(() => pendingWork.delete(work), () => pendingWork.delete(work));
+    return work;
+  }
+
   /** Sends to the phone and tracks the write so `settle()` can wait on it. */
   function sendToPhone(text: string): Promise<void> {
     const write = writeToPhone(text).catch((error: unknown) => {
@@ -363,7 +375,9 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
   }
 
   options.codex.onMessage((raw) => {
-    void handleCodexMessage(raw);
+    // Tracked, not fire-and-forget: row enrichment awaits disk reads before the
+    // reply is relayed, so `settle()` must know this work is still outstanding.
+    void trackWork(handleCodexMessage(raw));
   });
   options.codex.onFailure?.((message) => {
     lastError = message;
@@ -397,6 +411,16 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
       const enriched = method && options.readThreadSettings
         ? enrichThreadRows(method, normalized, options.readThreadSettings)
         : normalized;
+      if (method && isThreadRowMethod(method) && isRecord(enriched)) {
+        // Provenance and worktree origin both need disk, so they run before the
+        // frame is relayed; a failure leaves the row usable rather than dropping it.
+        try {
+          await options.provenanceEnricher?.enrich(method, enriched);
+          await options.worktreeOriginEnricher?.enrich(method, enriched);
+        } catch {
+          // Enrichment is an improvement, never a reason to lose the response.
+        }
+      }
       await sendToPhone(fitRelayPayload(JSON.stringify(enriched)));
       return;
     }

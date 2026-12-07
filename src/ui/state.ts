@@ -169,6 +169,9 @@ export function summarizePairingPayload(payloadText: string, now: number): Pairi
   };
 }
 
+/** What made a thread, for the small source label on a sidebar row. */
+export type ThreadAutomationSource = "scheduled" | "pullRequestFix";
+
 export interface ThreadSummary {
   id: string;
   title: string;
@@ -176,6 +179,36 @@ export interface ThreadSummary {
   cwd: string | null;
   updatedAt: number | null;
   updatedLabel: string;
+  /** Set when the thread was started by a desktop automation, not the phone. */
+  automationSource: ThreadAutomationSource | null;
+  /** The checkout a managed worktree was cut from, so its rows group under it. */
+  worktreeOriginPath: string | null;
+}
+
+/**
+ * Mirrors the iPhone app: a managed worktree groups under the checkout it came
+ * from instead of showing up as a second project with the same name.
+ */
+export function threadProjectGroupPath(thread: ThreadSummary): string | null {
+  return thread.worktreeOriginPath ?? thread.cwd;
+}
+
+/** The sidebar section a thread belongs to (`""` when no project is known). */
+export function threadProjectGroupKey(thread: ThreadSummary): string {
+  return threadProjectGroupPath(thread) ?? "";
+}
+
+/** `automation` / `pull_request_fix_automation` drive the row's source badge. */
+export function threadAutomationSource(value: unknown): ThreadAutomationSource | null {
+  if (typeof value !== "string") return null;
+  switch (value.trim().toLowerCase()) {
+    case "pull_request_fix_automation":
+      return "pullRequestFix";
+    case "automation":
+      return "scheduled";
+    default:
+      return null;
+  }
 }
 
 /** `thread/list` answers differ between app-server builds; accept both shapes. */
@@ -197,6 +230,8 @@ export function normalizeThreadList(value: JsonValue, now: number): ThreadSummar
       cwd: firstString(entry, ["cwd"]) || null,
       updatedAt,
       updatedLabel: updatedAt === null ? "" : formatRelativeAge(updatedAt, now),
+      automationSource: threadAutomationSource(firstString(entry, ["threadSource"])),
+      worktreeOriginPath: firstString(entry, ["worktreeOriginPath"]) || null,
     });
   }
   return summaries;
