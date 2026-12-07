@@ -24,6 +24,7 @@
         "launchctl",
         "open",
         "opencode",
+      "pi",
         "sh",
         "which",
         "zsh"

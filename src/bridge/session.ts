@@ -232,6 +232,8 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     onCompatibilityWarning: options.onCompatibilityWarning,
     commitThreadSettings: options.commitThreadSettings,
     forwardThreadSettingsUpdate: options.forwardThreadSettingsUpdate,
+    // Handlers that fan out to Codex themselves (the Pi runtime) skip the router.
+    codexRequest,
     // A thread being handed to the desktop app refuses phone mutations until
     // the app owns its rollout writer.
     handoffGuard: {

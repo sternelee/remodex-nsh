@@ -231,6 +231,15 @@ export interface BridgeHandlerContext {
   forwardThreadSettingsUpdate?(threadId: string, settings: AnyRecord): Promise<unknown>;
   /** Optional handlers appended before the final forward, e.g. git and workspace. */
   extraHandlers?: BridgeHandler[];
+  /**
+   * Speaks to the Codex app-server directly, so a handler can fan out without
+   * re-entering the router (the Pi handler merges Codex and Pi thread lists).
+   */
+  codexRequest?: (
+    method: string,
+    params?: AnyRecord,
+    options?: { timeoutMs?: number },
+  ) => Promise<unknown>;
 }
 
 export type BridgeHandler = (
@@ -249,6 +258,11 @@ export interface BridgeRouterOptions {
   commitThreadSettings?: (threadId: string, settings: AnyRecord) => Promise<unknown>;
   forwardThreadSettingsUpdate?: (threadId: string, settings: AnyRecord) => Promise<unknown>;
   extraHandlers?: BridgeHandler[];
+  codexRequest?: (
+    method: string,
+    params?: AnyRecord,
+    options?: { timeoutMs?: number },
+  ) => Promise<unknown>;
   /**
    * Set while a thread is being handed to the desktop app; mutations for that
    * thread are refused instead of racing the app for its rollout writer.
@@ -490,6 +504,7 @@ export function createBridgeRouter(options: BridgeRouterOptions): BridgeRouter {
     account: options.account,
     commitThreadSettings: options.commitThreadSettings,
     forwardThreadSettingsUpdate: options.forwardThreadSettingsUpdate,
+    codexRequest: options.codexRequest,
   };
 
   function forward(raw: string): void {

@@ -103,6 +103,7 @@ import {
   opencodeVariantItems,
   type OpencodeModelOption,
 } from "./src/ui/phone-opencode";
+import { PI_EFFORT_ITEMS, piPickerItems, type PiModelOption } from "./src/ui/phone-pi";
 import {
   goalChip,
   goalIsResumable,
@@ -424,6 +425,10 @@ function App() {
   const phoneOpencodeModelId = signal("");
   const phoneOpencodeVariant = signal("");
   const phoneOpencodeCwd = signal("");
+  const phonePiModels = signal<PiModelOption[]>([]);
+  const phonePiModelId = signal("");
+  const phonePiEffort = signal("");
+  const phonePiCwd = signal("");
   const phoneLiveProblem = signal<string | null>(null);
 
   function refreshSnapshot(): void {
@@ -1173,8 +1178,47 @@ function App() {
     }
   }
 
-  async function registerPhonePushToken(): Promise<void> {
-    const token = phonePushToken().trim();
+  async function loadPiModels(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      const models = await active.piModels();
+      phonePiModels.set(models);
+      if (!phonePiModelId() && models[0]) phonePiModelId.set(models[0].id);
+    } catch (error) {
+      pushPhoneToolLine(`Pi models unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async function startPiTask(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    const cwd = phonePiCwd().trim();
+    if (!cwd) {
+      pushPhoneToolLine("Type the checkout path for the new Pi task.");
+      return;
+    }
+    const modelId = phonePiModelId().trim();
+    if (!modelId) {
+      pushPhoneToolLine("Pick a Pi model first.");
+      return;
+    }
+    try {
+      const threadId = await active.startPiThread({
+        cwd,
+        modelId,
+        effort: phonePiEffort().trim() || undefined,
+      });
+      if (!threadId) {
+        pushPhoneToolLine("The Mac did not return a task id.");
+        return;
+      }
+      pushPhoneToolLine(`Started ${threadId} on ${modelId}.`);
+      await refreshPhoneThreads();
+    } catch (error) {
+      pushPhoneToolLine(`Pi task failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+  async function registerPhonePushToken(): Promise<void> {    const token = phonePushToken().trim();
     if (!token) {
       pushPhoneToolLine("Paste the APNs device token first.");
       return;
@@ -2473,6 +2517,42 @@ function App() {
             ) : null}
           </View>
         ))}
+        {card("Pi", "Runs a Pi session on the Mac; its tasks appear in the same list as Codex.", (
+          phonePiModels().length ? (
+            <View class="gap-2">
+              <View class="flex-row gap-2">
+                <ActionButton label="List models" onPress={() => void loadPiModels()} disabled={busy()} />
+                <ActionButton label="Health" onPress={() => void runPhoneMethod("pi/health", {})} disabled={busy()} />
+              </View>
+              <Select
+                items={piPickerItems(phonePiModels())}
+                value={phonePiModelId() || null}
+                placeholder="Pi model"
+                onChange={(event: { value: string | null }) => phonePiModelId.set(event.value ?? "")}
+              />
+              <Select
+                items={PI_EFFORT_ITEMS}
+                value={phonePiEffort() || null}
+                placeholder="thinking level"
+                onChange={(event: { value: string | null }) => phonePiEffort.set(event.value ?? "")}
+              />
+              <Editor
+                value={phonePiCwd()}
+                language="plaintext"
+                lineNumbers={false}
+                placeholder="Checkout path on the Mac (/repo)"
+                onChange={(event: { value: string }) => phonePiCwd.set(event.value)}
+              />
+              <ActionButton
+                label="Start Pi task"
+                onPress={() => void startPiTask()}
+                disabled={busy() || !phonePiModelId()}
+              />
+            </View>
+          ) : (
+            <ActionButton label="Load Pi models" onPress={() => void loadPiModels()} disabled={busy()} />
+          )
+        ))}
         {card("Codex pets", "The sprite sheet the Codex desktop app installed on this Mac.", (
           <View class="gap-2">
             <View class="flex-row gap-2">
@@ -2575,6 +2655,9 @@ function App() {
                     >
                       <View class="flex-row items-center gap-2">
                         <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
+                        {thread.id.startsWith("pi:") ? (
+                          <Text class="text-[10px] text-muted-foreground">Pi</Text>
+                        ) : null}
                         {thread.sourceLabel ? (
                           <Text class="text-[10px] text-muted-foreground">{thread.sourceLabel}</Text>
                         ) : null}
