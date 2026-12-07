@@ -20,43 +20,30 @@ function isRecord(value: unknown): value is AnyRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
+// Counting is deliberately allocation-free: this runs on every relay frame up to the
+// 4 MiB soft limit, and materialising a length * 3 byte buffer per check pushed
+// large thread reads past the runtime's 2 s per-call budget.
 export function utf8ByteLength(value: string): number {
-  return utf8Bytes(value).length;
-}
-
-function utf8Bytes(value: string): Uint8Array {
-  const encoded = new Uint8Array(value.length * 3);
   let length = 0;
   for (let i = 0; i < value.length; i += 1) {
-    let code = value.charCodeAt(i);
-    if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+    const code = value.charCodeAt(i);
+    if (code < 0x80) {
+      length += 1;
+    } else if (code < 0x800) {
+      length += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
       const low = value.charCodeAt(i + 1);
       if (low >= 0xdc00 && low <= 0xdfff) {
-        code = ((code - 0xd800) << 10) + (low - 0xdc00) + 0x10000;
+        length += 4;
         i += 1;
+      } else {
+        length += 3;
       }
-    }
-    if (code < 0x80) {
-      encoded[length] = code;
-    } else if (code < 0x800) {
-      encoded[length] = 0xc0 | (code >> 6);
-      encoded[length + 1] = 0x80 | (code & 0x3f);
-      length += 1;
-    } else if (code < 0x10000) {
-      encoded[length] = 0xe0 | (code >> 12);
-      encoded[length + 1] = 0x80 | ((code >> 6) & 0x3f);
-      encoded[length + 2] = 0x80 | (code & 0x3f);
-      length += 2;
     } else {
-      encoded[length] = 0xf0 | (code >> 18);
-      encoded[length + 1] = 0x80 | ((code >> 12) & 0x3f);
-      encoded[length + 2] = 0x80 | ((code >> 6) & 0x3f);
-      encoded[length + 3] = 0x80 | (code & 0x3f);
       length += 3;
     }
-    length += 1;
   }
-  return encoded.slice(0, length);
+  return length;
 }
 
 /** Keeps the tail of long history text, matching the bridge's `…\n<tail>` shape. */
