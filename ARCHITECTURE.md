@@ -41,9 +41,9 @@ built from this repository, or the original Node bridge, interchangeably.
 
 1. **Pairing.** `MacSecureTransport.createPairingPayload()` emits
    `{v:2, relay, sessionId, macDeviceId, macIdentityPublicKey, expiresAt, displayName}`. The payload
-   is the QR code's contents; in this build the phone role receives it as pasted text (the desktop
-   window can copy it) or skips pairing entirely through a signed trusted-session resolve. The phone
-   stores the Mac identity and opens the relay as `iphone`.
+   is the QR code's contents; the phone role reads it with the camera or from a screenshot
+   (`ext/remodex-scanner`), pastes it as text, or skips pairing entirely through a signed
+   trusted-session resolve. The phone stores the Mac identity and opens the relay as `iphone`.
 2. **Handshake.** The phone sends `clientHello` (identity + ephemeral X25519 key + nonce). The Mac
    builds the transcript, signs it with its Ed25519 identity, and answers `serverHello`
    (`keyEpoch`, `bridgeReplayEpoch`, `macSignature`, echoed `clientNonce`). The phone verifies,
@@ -153,7 +153,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (445 nsh tests across 50 files, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (462 nsh tests across 52 files, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -258,6 +258,8 @@ grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push
 | `src/bridge/launch-agent.ts` | LaunchAgent plist + `install`/`uninstall`/`status` (the `remodex up` equivalent, `launchctl bootstrap gui/<uid>`) |
 | `src/relay/native-connector.ts` | relay socket and HTTPS resolve through the Rust core (`Socket`/`Http`), so the phone role also runs where `websocket`/`fetch` bindings are missing; `Socket::poll(0)` makes each idle read a bounded syscall instead of a blocking wait |
 | `src/bridge/terminal.ts` | shell (`/bin/zsh -i`) behind `terminal/start|write|stop|status`; output is streamed to the phone as `remodex/terminal/output` |
+| `src/ui/phone-scan.ts` | what a scanned code is: the payload itself, an `RMX1:` token, the eight-character code beside the QR, a bridge that needs updating, or a refusal with the sentence to show |
+| `src/ui/phone-scanner.ts` | the camera behind the `PairingScanner` interface (`remodex-scanner`), replaceable so tests pair without one |
 | `src/bridge/threads.ts` | bridge-owned thread/account/desktop actions: archive, unarchive, fork, generateTitle, rename (name/set), turns list, local search, goals, account login/cancel/logout (auth URL never leaves the Mac), activity, desktop preferences and display wake |
 
 ## Rust core (`ext/remodex-native`)
@@ -290,3 +292,26 @@ connector as fallback, so a host without either reports why instead of hanging t
 Ed25519 identity keys and the X25519 agreement stay on WebCrypto because nsh hands keys out
 through that API; the Rust crate re-implements those primitives too and the parity tests cover
 them, so moving them over does not change the wire format.
+
+## QR scanner (`ext/remodex-scanner`)
+
+A second nshm, shaped after Tauri's barcode-scanner plugin, so a phone can pair by looking at the
+Mac's code. The platform half and the decoding half are separate on purpose:
+
+| Piece | Where | What it does |
+| --- | --- | --- |
+| `Scanner.scan({timeoutMs?})` | `src/ios.rs` on iOS, `src/unsupported.rs` elsewhere | presents the system camera (`AVCaptureSession` + `AVCaptureMetadataOutput` limited to QR + an `AVCaptureVideoPreviewLayer` over the hosting view controller) and resolves with the first code the system recognises |
+| `Scanner.available()` | same | whether the Info.plist usage string and a camera both exist — the simulator answers `false` |
+| `Scanner.decode(bytes)` | `src/lib.rs` | reads a code out of picture bytes with `rqrr`, so a screenshot pairs when the camera is refused; also what the tests exercise |
+| `tests` | `src/tests.rs` | `qrcodegen` draws codes that `rqrr` reads back, at four rotations, plus PNG bytes and a frame with no code |
+
+The camera session is started on its own queue (`startRunning` blocks, so it cannot run on the main
+thread), the preview layer is resized in `layoutSubviews`, and dismissal stops the session on a
+background thread before the controller goes away. Scanning is a latch: one code, one answer, and a
+second `scan` while one runs reports `ECANCELED` instead of fighting for the camera.
+
+What a code means is decided in TypeScript, not in the plugin: `readPairingCode` accepts the payload
+JSON, the paste-friendly `RMX1:` base64 token and the short code printed beside the QR, and answers
+`updateRequired` for a bridge of another version instead of a generic "invalid code". A scan never
+pairs on its own — it fills the field, and the user presses Pair — so a mis-scan cannot replace a
+Mac the phone already trusts.

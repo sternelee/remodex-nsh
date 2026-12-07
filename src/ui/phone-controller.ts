@@ -109,6 +109,12 @@ import {
 import { RpcRequestError } from "../codex/rpc";
 import { asTrimmedString, firstString, isJsonObject, type JsonObject, type JsonValue } from "../core/json";
 import { voiceFailureMessage, voiceTranscribeParams, type VoiceClip } from "./phone-voice";
+import {
+  readPairingCode,
+  scanFailureMessage,
+  type PairingCodeRead,
+} from "./phone-scan";
+import { nativePairingScanner, type PairingScanner } from "./phone-scanner";
 
 /** The Mac uploads the clip, so this budget follows the bridge's own (175 s). */
 export const VOICE_TRANSCRIBE_TIMEOUT_MS = 180_000;
@@ -135,6 +141,12 @@ export interface PhoneUiSnapshot {
   sessionId: string | null;
   lastError: string | null;
   pairingPaste: string | null;
+  /**
+   * What the last scan of a pairing code reported, if anything: a mis-scan, a
+   * refused camera. Kept apart from `lastError`, which is the connection's, so
+   * a scan cannot read as a dropped link.
+   */
+  scanNotice: string | null;
 }
 
 /**
@@ -163,6 +175,17 @@ export interface PhoneUiController {
   refresh(): void;
   /** Pairs with a pasted payload, or reconnects to the remembered Mac. */
   connect(pairingText?: string): Promise<PhoneConnectResult>;
+  /**
+   * Reads the pairing code with the camera and answers what it turned out to
+   * be. Pairing stays a separate step, so a mis-scan cannot replace a Mac this
+   * phone already trusts.
+   */
+  scanPairingCode(): Promise<PairingCodeRead>;
+  /**
+   * Reads the pairing code out of a picture instead of the camera: a screenshot
+   * of the Mac's screen pairs when the camera is refused or unusable.
+   */
+  readPairingImage(bytes: Uint8Array): Promise<PairingCodeRead>;
   disconnect(): void;
   listThreads(): Promise<ThreadSummary[]>;
   openThread(threadId: string): Promise<ThreadMessageLine[]>;
@@ -399,6 +422,8 @@ export interface PhoneUiControllerOptions {
   store?: PhoneProfileStore;
   connector: RelayConnector;
   post: HttpPost;
+  /** The camera, when this host has one; tests answer without it. */
+  scanner?: PairingScanner;
   now?: () => number;
   reconnect?: boolean;
 }
@@ -411,6 +436,7 @@ function emptySnapshot(): PhoneUiSnapshot {
     sessionId: null,
     lastError: null,
     pairingPaste: null,
+    scanNotice: null,
   };
 }
 
@@ -429,6 +455,7 @@ export async function createPhoneProfile(store: PhoneProfileStore): Promise<Phon
 
 export function createPhoneController(config: PhoneUiControllerOptions): PhoneUiController {
   const now = config.now ?? (() => Date.now());
+  const scanner = config.scanner ?? nativePairingScanner();
   const store = config.store ?? createMemoryProfileStore(config.profile ?? null);
   let profile: PhoneProfile = config.profile ?? {
     phoneDeviceId: "",
@@ -727,8 +754,14 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
           sessionId: session.sessionId(),
           lastError: session.lastError(),
           pairingPaste: null,
+          scanNotice: snapshot.scanNotice,
         }
-      : { ...emptySnapshot(), displayName: profile.trustedMac?.displayName ?? null, lastError: snapshot.lastError };
+      : {
+          ...emptySnapshot(),
+          displayName: profile.trustedMac?.displayName ?? null,
+          lastError: snapshot.lastError,
+          scanNotice: snapshot.scanNotice,
+        };
     for (const handler of handlers) handler(snapshot);
   }
 
@@ -953,14 +986,69 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   function requireLive(): boolean {
     return snapshot.state === "encrypted";
   }
-
   function requireSession(task: string): PhoneSession {
     if (!session) throw new Error(`${task} needs a connected Mac.`);
     return session;
   }
 
+  /** Records what a scan reported; the pairing screen reads it, `lastError` does not. */
+  function publishScanNotice(notice: string | null): void {
+    snapshot = { ...snapshot, scanNotice: notice };
+    publish();
+  }
+
+  async function scanPairingCode(): Promise<PairingCodeRead> {
+    let text: string;
+    try {
+      text = await scanner.scan();
+    } catch (error) {
+      // A cancelled scan is what the user asked for: say nothing about it.
+      const message = scanFailureMessage(error);
+      publishScanNotice(message || null);
+      return { kind: "error", message };
+    }
+    return finishScan(text);
+  }
+
+  async function readPairingImage(bytes: Uint8Array): Promise<PairingCodeRead> {
+    if (bytes.length === 0) {
+      const message = "That picture is empty.";
+      publishScanNotice(message);
+      return { kind: "error", message };
+    }
+    let text: string | null;
+    try {
+      text = await scanner.readImage(bytes);
+    } catch (error) {
+      const message = error instanceof Error ? error.message.trim() : "";
+      publishScanNotice(message || "That picture could not be read.");
+      return { kind: "error", message: message || "That picture could not be read." };
+    }
+    if (text === null) {
+      const message = "That picture does not hold a pairing code.";
+      publishScanNotice(message);
+      return { kind: "error", message };
+    }
+    return finishScan(text);
+  }
+
+  /** Classifies the text a scan found and records what it reported. */
+  function finishScan(text: string): PairingCodeRead {
+    const read = readPairingCode(text, now());
+    const problem =
+      read.kind === "payload"
+        ? null
+        : read.kind === "shortCode"
+          ? "That is the short pairing code. Type it into the pairing screen instead of scanning it."
+          : read.message;
+    publishScanNotice(problem);
+    return read;
+  }
+
   return {
     snapshot: () => snapshot,
+    scanPairingCode,
+    readPairingImage,
     refresh: () => {
       publish();
     },

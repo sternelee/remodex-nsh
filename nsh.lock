@@ -6,6 +6,12 @@
       "version": "0.1.0",
       "path": "ext/remodex-native",
       "module": "remodex-native"
+    },
+    {
+      "name": "remodex-scanner",
+      "version": "0.1.0",
+      "path": "ext/remodex-scanner",
+      "module": "remodex-scanner"
     }
   ]
 }

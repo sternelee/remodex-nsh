@@ -10,6 +10,7 @@ import { createMemoryProfileStore } from "../src/client/profile";
 import type { JsonValue } from "../src/core/json";
 import { revertSummary } from "../src/ui/phone-revert";
 import { createPhoneController } from "../src/ui/phone-controller";
+import type { PairingScanner } from "../src/ui/phone-scanner";
 import { generateDeviceIdentity } from "../src/secure/keys";
 
 function fakeCodex() {
@@ -43,6 +44,7 @@ async function rig(
   options: {
     commitThreadSettings?: (threadId: string, params: Record<string, unknown>) => Promise<unknown>;
     extraHandlers?: BridgeHandler[];
+    scanner?: PairingScanner;
   } = {}
 ) {
   const relay = createMemoryRelay();
@@ -63,6 +65,7 @@ async function rig(
   const store = createMemoryProfileStore();
   const controller = createPhoneController({
     store,
+    scanner: options.scanner,
     connector: relay.connector,
     post: async () => ({ status: 404, body: { error: "session_unavailable" } }),
     reconnect: false,
@@ -1380,6 +1383,52 @@ test("a voice clip carries its real duration and provider errors read as sentenc
     message = error instanceof Error ? error.message : String(error);
   }
   expect(message).toContain("expired");
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("a scanned code fills the pairing field, and a refused camera says why", async () => {
+  const scanned: string[] = [];
+  let answer: () => Promise<string> = async () => scanned[scanned.length - 1] ?? "";
+  const scanner: PairingScanner = {
+    scan: () => answer(),
+    available: async () => true,
+    readImage: async (bytes) => (bytes.length > 0 ? answer() : null),
+  };
+  const { bridge, controller, store } = await rig({ scanner });
+
+  // The payload the Mac prints, as the camera would hand it over.
+  scanned.push(bridge.pairingPayloadText());
+  const read = await controller.scanPairingCode();
+  expect(read.kind).toBe("payload");
+  if (read.kind !== "payload") return;
+  expect(controller.snapshot().scanNotice).toBe(null);
+  // Scanning only reads the code: pairing is still the user's next step.
+  expect(store.current()?.trustedMac).toBe(undefined);
+  const paired = await controller.connect(read.text);
+  expect(paired.ok).toBe(true);
+  expect(store.current()?.trustedMac?.macDeviceId).toBe("dev_mac_controller");
+
+  // A mis-scan leaves the connection alone and says what was wrong.
+  scanned.push("https://example.com/not-a-code");
+  const wrong = await controller.scanPairingCode();
+  expect(wrong.kind).toBe("error");
+  expect(controller.snapshot().scanNotice).toContain("Not a valid secure pairing code");
+  expect(controller.snapshot().state).toBe("encrypted");
+
+  // A refused camera explains the setting; closing it says nothing.
+  answer = async () => {
+    throw Object.assign(new Error("the user denied access"), { code: "EACCES" });
+  };
+  await controller.scanPairingCode();
+  expect(controller.snapshot().scanNotice).toContain("Allow it in Settings");
+  answer = async () => {
+    throw Object.assign(new Error("the user closed the scanner"), { code: "ECANCELED" });
+  };
+  await controller.scanPairingCode();
+  expect(controller.snapshot().scanNotice).toBe(null);
+  expect(controller.snapshot().lastError).toBe(null);
 
   controller.stop();
   bridge.stop();

@@ -291,3 +291,20 @@ test("the goal card explains itself and refuses an empty objective", async () =>
   // Still no goal, so the card keeps offering to start one.
   expect(app.texts()).toContain("Start goal");
 });
+
+test("the pairing screen scans a code and fills the payload field", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.waitUntil(() => app.texts().some((text) => text === "Scan the code"));
+  // Both ways in are offered: the camera, and a picture already taken.
+  expect(app.texts()).toContain("Use a picture");
+
+  // The preview answers with a payload shaped like the Mac bridge's, so the
+  // press reports what it read instead of failing on a missing camera.
+  await app.press("Scan the code");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Read a pairing code for Studio Mac (preview)"))
+  );
+});

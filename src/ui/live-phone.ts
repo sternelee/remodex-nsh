@@ -12,6 +12,7 @@ import { createNativeHttpPost } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
+import { readPairingCode } from "./phone-scan";
 import type { PhoneGoalUpdate } from "./phone-goal";
 import type { PendingGptLogin } from "./phone-login";
 
@@ -19,6 +20,21 @@ export const PHONE_PREVIEW_NOTICE =
   "This build has no relay or Codex capabilities, so the phone view is a preview; pair it from a desktop build to control a Mac.";
 
 const PROFILE_FILE = "phone-profile.json";
+
+/**
+ * What the preview's scanner finds: a payload shaped like the Mac bridge's, far
+ * enough in the future to stay readable. Scanning it fills the pairing field, so
+ * the flow is visible end to end without a camera.
+ */
+const PREVIEW_SCANNED_CODE = JSON.stringify({
+  v: 2,
+  relay: "wss://relay.remodex.dev",
+  sessionId: "preview-scan-session",
+  macDeviceId: "preview-mac",
+  macIdentityPublicKey: "preview-identity-key",
+  expiresAt: 4_102_444_800_000,
+  displayName: "Studio Mac (preview)",
+});
 
 /** What the phone role got on this host: a live controller, or why it could not be built. */
 export interface LivePhoneSetup {
@@ -77,6 +93,7 @@ export function previewPhoneController(): PhoneUiController {
     sessionId: "preview-session",
     lastError: null,
     pairingPaste: null,
+    scanNotice: null,
   };
   const sample = [
     {
@@ -109,6 +126,11 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, lastError: PHONE_PREVIEW_NOTICE };
       return { ok: false, message: PHONE_PREVIEW_NOTICE };
     },
+    // The preview has no camera: it answers with a payload this preview also
+    // prints, so the pairing screen shows the flow end to end without a Mac.
+    scanPairingCode: async () => readPairingCode(PREVIEW_SCANNED_CODE, Date.now()),
+
+    readPairingImage: async () => readPairingCode(PREVIEW_SCANNED_CODE, Date.now()),
     disconnect: () => {
       linked = false;
       snapshot = { ...snapshot, state: "idle" };

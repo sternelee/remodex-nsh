@@ -58,6 +58,12 @@
   "dependencies": {
     "remodex-native": {
       "path": "ext/remodex-native"
+    },
+    "remodex-scanner": {
+      "path": "ext/remodex-scanner",
+      "features": [
+        "scanner"
+      ]
     }
   }
 }

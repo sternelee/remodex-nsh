@@ -327,6 +327,7 @@ function App() {
     sessionId: null,
     lastError: null,
     pairingPaste: null,
+    scanNotice: null,
   });
   const phonePaste = signal("");
   const phoneThreads = signal<ThreadSummary[]>([]);
@@ -1184,6 +1185,60 @@ function App() {
       alertsEnabled: true,
       appEnvironment: phonePushEnv(),
     });
+  }
+
+  /**
+   * Scans the Mac's pairing code and fills the field; pairing stays the next
+   * press, so a mis-scan cannot replace a Mac this phone already trusts.
+   */
+  async function scanPairingCode(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    phoneNotice.set(null);
+    try {
+      const read = await active.scanPairingCode();
+      if (read.kind === "payload") {
+        phonePaste.set(read.text);
+        phoneNotice.set(`Read a pairing code for ${read.payload.displayName || "this Mac"}. Press Pair to connect.`);
+      } else if (read.kind === "shortCode") {
+        phoneNotice.set("That is the short pairing code. Type it into the pairing screen on this phone.");
+      } else {
+        phoneNotice.set(read.message);
+      }
+      refreshPhone();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Reads a code out of a screenshot, for when the camera is refused or unusable. */
+  async function readPairingImage(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    phoneNotice.set(null);
+    try {
+      const [picked] = await Picker.pickImages({ multiple: false, maxDimension: 2_400 });
+      if (!picked) return;
+      const bytes = new Uint8Array(await picked.file.arrayBuffer());
+      const read = await active.readPairingImage(bytes);
+      if (read.kind === "payload") {
+        phonePaste.set(read.text);
+        phoneNotice.set(`Read a pairing code for ${read.payload.displayName || "this Mac"}. Press Pair to connect.`);
+      } else if (read.kind === "shortCode") {
+        phoneNotice.set("That is the short pairing code. Type it into the pairing screen on this phone.");
+      } else {
+        phoneNotice.set(read.message);
+      }
+      refreshPhone();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
   }
 
   async function pairWithMac(): Promise<void> {
@@ -3100,9 +3155,16 @@ function App() {
               onChange={(event: { value: string }) => phonePaste.set(event.value)}
             />
             <View class="flex-row gap-2">
+              <ActionButton label="Scan the code" onPress={() => void scanPairingCode()} disabled={busy()} />
+              <ActionButton label="Use a picture" onPress={() => void readPairingImage()} disabled={busy()} />
+            </View>
+            <View class="flex-row gap-2">
               <ActionButton label="Pair with Mac" onPress={() => void pairWithMac()} disabled={busy()} />
               <ActionButton label="Reconnect" onPress={() => void pairWithMac()} disabled={busy()} />
             </View>
+            {phoneSnapshot().scanNotice ? (
+              <Text class="text-[11px] text-destructive">{phoneSnapshot().scanNotice}</Text>
+            ) : null}
           </View>
         ))}
 

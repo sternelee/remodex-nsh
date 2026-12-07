@@ -42,6 +42,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Bridge tool screen: git status/diff (DiffView)/log, pets, OpenCode models, voice transcription, push registration, shell start/stop, photo-library picker, bridge log | `App.tsx` | ✅ 2 UI tests |
 | Shell on the Mac behind `terminal/start|write|stop|status`, output streamed as `remodex/terminal/output` | `src/bridge/terminal.ts` | ✅ 2 tests |
 | In-process relay for tests and previews (4001/4002/4003 semantics) | `src/client/memory-relay.ts` | ✅ covered by the client tests |
+| Pairing by camera: the phone scans the Mac's QR code (`Scanner.scan`), or reads a screenshot when the camera is refused (`Scanner.decode`); the code is classified — payload, `RMX1:` token, short code, a bridge to update, an expired code — and only fills the field, so a mis-scan cannot replace a trusted Mac | `ext/remodex-scanner`, `src/ui/phone-scan.ts`, `src/ui/phone-scanner.ts`, `App.tsx` | ✅ 6 Rust + 9 scan + 1 controller + 1 App tests |
 | Phone role in the same window (Pair / Tasks grouped by project with automation badges and Fork / Archive / Rename actions / Tools / Account with usage limits, `model/list`-driven model, effort, Fast and access-mode pickers, fast + plan mode toggles (plan gated by `collaborationMode/list`), answer + approval controls, one-shot retry approval for `item/autoApprovalReview` denials, Compact, undo a turn's changes (`workspace/revertPatch*`), a goal card (start/pause/resume/clear, optional token budget, `thread/goal/*`), tapping a touched file to preview it (`workspace/readFile`, or `workspace/readImage` with a 1600 px preview, both with an unchanged-file memo), the turn Git toolbar (Initialize / Update / Commit / Push / Commit & Push / Commit, Push & PR / Create PR / Discard, gated by repo state, with `git/stackedAction/progress` phases), image data-URL attachment, @skill/@plugin mentions plus `fuzzyFileSearch` path completion, live per-task activity (`remodex/activity/subscribe` → "Running" / "Needs approval" / "Failed" on each row, resubscribed after a revision gap), live per-task activity badges from `remodex/activity/updated`, notification feed) | `App.tsx`, `src/ui/live-phone.ts`, `src/ui/phone-views.ts`, `src/ui/phone-models.ts`, `src/ui/phone-access.ts`, `src/ui/phone-usage.ts`, `src/ui/phone-mentions.ts`, `src/ui/phone-files.ts`, `src/ui/phone-revert.ts`, `src/ui/phone-file-preview.ts`, `src/ui/phone-images.ts`, `src/ui/phone-git.ts`, `src/ui/phone-goal.ts`, `src/ui/phone-guardian.ts`, `src/ui/phone-activity.ts`, `src/client/profile.ts` | ✅ 17 App tests |
 | Phone Tools tab: git status/diff/branches/log/commit/pull/push, shell start/write/stop with streamed `remodex/terminal/output` and a live shell status line, a voice clip loaded from Files and validated here (`prepareVoiceClip`, then `voice/transcribe` with a 180 s budget), an animated Codex pet drawn from its 8×9 sprite atlas on a `<Canvas>` and reacting to the open task, an OpenCode model/effort picker that starts a task on the OpenCode runtime, and APNs registration — every call travels the E2EE channel to a bridge handler, and an unpaired phone says so instead of faking a reply | `App.tsx`, `src/ui/phone-voice.ts`, `src/ui/pet-atlas.ts`, `src/ui/pet-view.tsx`, `src/ui/phone-opencode.ts` | ✅ 8 voice + 9 pet + 6 OpenCode + 8 alert tests + 2 App tests |
 | `wss://` relay socket on every host (Rust tungstenite, non-blocking `poll(0)` read loop, TCP read timeout armed after the TLS handshake) with an `nsh` WebSocket fallback when the native crate is unavailable | `ext/remodex-native/src/lib.rs`, `src/relay/native-connector.ts`, `src/bridge/desktop.ts` | ✅ real-TLS Rust test |
@@ -51,7 +52,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **445 passed / 0 failed** across 50 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **462 passed / 0 failed** across 52 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -97,20 +98,23 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 445 passed / 0 failed, 50 files (repeated clean runs) |
+| nsh test suite | `nsh test` | 462 passed / 0 failed, 52 files (repeated clean runs) |
 | Bridge test files | `ls tests/bridge-*.test.ts` | activity projection + delivery, checkpoints, revert, handoff guard, thread meta, threads, workspace, router, session |
-| nsh bundle | `nsh build` | 685 KB JS + 1.8 MB bytecode |
+| nsh bundle | `nsh build` | 700 KB JS + 1.8 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
+| QR scanner crate | `cargo test` in `ext/remodex-scanner` | 6 passed: `qrcodegen` draws codes and `rqrr` reads them back, four rotations, PNG bytes, a frame with no code |
+| QR scanner (iOS) | `cargo check --target aarch64-apple-ios` | type-checks the `AVCaptureMetadataOutput` + preview-layer path without Xcode |
+| Camera permission strings | `nsh package --target ios-simulator`, then `grep -A1 NSCameraUsageDescription .nsh/out/remodex.app/Info.plist` | the packaged app carries the scanner's own usage string (not the web-view default), so iOS can ask for the camera at all |
 | Live activity pushes | `nsh test tests/bridge-activity.test.ts tests/phone-activity.test.ts` | 15 passed: projection, coalescing at 225 ms, urgent flush, revision gaps, resubscribe, badges |
 | Byte-level interop with the shipping bridge | `node --experimental-strip-types tools/interop-harness.mjs` | passed |
 | Live end-to-end | `node --experimental-strip-types tools/e2e-harness.mjs` | passed: Rust relay + real `codex app-server` + nsh bridge + phone, a **phone-driven shell** over the relay, trusted resolve, **bridge restart from the saved trusted map** |
 | iOS simulator | `nsh run --target ios` | Rust crate + App.tsx + iOS host build, "iPhone 17 Pro Max connected" |
 
 Not executable in this environment, and therefore not claimed as verified: APNs delivery (needs
-`REMODEX_APNS_*` credentials and a real device token), camera capture (nsh has no camera API —
-photo-library picking is wired and granted), StoreKit/widget surfaces, and a second physical
-iPhone talking to a second physical Mac.
+`REMODEX_APNS_*` credentials and a real device token), a live camera frame (the scanner compiles
+for iOS and its decoder is tested against real QR codes, but no device was held up to a screen),
+StoreKit/widget surfaces, and a second physical iPhone talking to a second physical Mac.
 
 ## Capabilities (why the window may show a preview)
 
@@ -221,7 +225,7 @@ this harness fail, which is why it is the gate for protocol work.
 
 | Original surface | Status here |
 | --- | --- |
-| Camera QR capture | Not possible: nsh exposes the photo library (`Picker.pickImages`), not a camera stream. Pairing is the payload as text (or a signed trusted resolve). |
+| Camera QR capture | `ext/remodex-scanner`, an nshm shaped after Tauri's barcode scanner: `AVCaptureMetadataOutput` finds the code, `rqrr` reads the picture (`Scanner.decode`), and a screenshot of the Mac's screen pairs when the camera is refused. Pairing itself still needs the payload text. |
 | Home-screen widgets, StoreKit payments | nsh has no widget or payments API. |
 | Animated pet atlases | `pet/list` and `pet/read` return manifests and sprite data URLs; the UI does not animate atlases. |
 | APNs delivery | Implemented in `relay-server/src/push.rs`; delivery needs `REMODEX_APNS_KEY_ID`, `REMODEX_APNS_TEAM_ID`, `REMODEX_APNS_PRIVATE_KEY` (or `_PATH`) and `REMODEX_APNS_TOPIC`. |

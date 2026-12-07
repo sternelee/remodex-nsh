@@ -1,0 +1,61 @@
+[package]
+name = "remodex-scanner"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Remodex QR scanner for nsh: the phone's camera finds a pairing code and the Rust core reads it"
+license = "Apache-2.0"
+
+[workspace]
+
+[package.metadata.nsh.features.scanner.ios.infoPlist]
+NSCameraUsageDescription = "Remodex scans the pairing QR code shown on your Mac with the camera."
+
+[package.metadata.nsh.features.scanner.android]
+permissions = ["android.permission.CAMERA"]
+queries = ['<intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent>']
+
+[features]
+# Carries the camera metadata through `nsh add --features scanner`; the module
+# itself is always registered.
+scanner = []
+
+[lib]
+name = "remodex_scanner"
+path = "src/lib.rs"
+
+[dependencies]
+log = "0.4"
+nsh-core = "0.8.1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+rqrr = { version = "0.11", default-features = false }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6.5"
+objc2-foundation = { version = "0.3.2", features = ["NSArray", "NSBundle", "NSDictionary", "NSError", "NSObject", "NSString"] }
+objc2-ui-kit = { version = "0.3.2", features = ["UIView", "UIViewController", "UIWindow", "UIWindowScene", "UIApplication", "UIResponder"] }
+objc2-quartz-core = { version = "0.3.2", features = ["CALayer"] }
+objc2-av-foundation = { version = "0.3.2", features = [
+  "AVCaptureDevice",
+  "AVCaptureInput",
+  "AVCaptureOutput",
+  "AVCaptureSession",
+  "AVCaptureVideoPreviewLayer",
+  "AVMediaFormat",
+  "AVAnimation",
+  "AVMetadataObject",
+  "AVCaptureMetadataOutput",
+] }
+nsh-platform-ios = "0.8.1"
+tokio = { version = "1", default-features = false, features = ["sync", "time"] }
+block2 = "0.6.2"
+dispatch2 = "0.3.1"
+
+[target.'cfg(target_os = "ios")'.dev-dependencies]
+objc2-foundation = "0.3.2"
+
+[dev-dependencies]
+qrcodegen = "1.8"
+
+[profile.release]
+strip = true
