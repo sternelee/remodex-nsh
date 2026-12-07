@@ -1232,3 +1232,155 @@ test("cancelling a sign-in clears it here and on the Mac", async () => {
   controller.stop();
   bridge.stop();
 });
+
+test("the OpenCode catalogue is read once and can be forced", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const first = controller.opencodeModels();
+  await waitFor(() => codex.sent.length > 0);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("remodex/opencode/models");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: {
+      items: [
+        { id: "opencode-go/grok-code", name: "Grok Code", providerID: "opencode-go", providerName: "OpenCode Go" },
+      ],
+    },
+  });
+  const models = await first;
+  expect(models.length).toBe(1);
+  expect(models[0].tier).toBe("go");
+
+  // Cached: a second call does not hit the wire.
+  const before = codex.sent.length;
+  expect((await controller.opencodeModels()).length).toBe(1);
+  expect(codex.sent.length).toBe(before);
+
+  const forced = controller.opencodeModels(true);
+  await waitFor(() => codex.sent.length > before);
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { items: [] } });
+  expect((await forced).length).toBe(0);
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("starting an OpenCode task sends the provider and keeps the wire model id", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const pending = controller.startOpencodeThread({
+    cwd: "/repo",
+    modelId: "opencode-go/kimi-k2",
+    variant: "high",
+    title: "Ship it",
+  });
+  await waitFor(() => codex.sent.length > 0);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("thread/start");
+  expect(request.params).toEqual({
+    cwd: "/repo",
+    runtimeProvider: "opencode",
+    model: "opencode-go/kimi-k2",
+    effort: "high",
+    title: "Ship it",
+  } as never);
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { thread: { id: "opencode:ses_1" } } });
+  expect(await pending).toBe("opencode:ses_1");
+  // The composer keeps the provider-qualified id, not a display name.
+  expect(controller.turnOptions("opencode:ses_1").model).toBe("opencode-go/kimi-k2");
+  expect(controller.turnOptions("opencode:ses_1").effort).toBe("high");
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("pets load metadata first and hydrate only the sheet that is needed", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const pending = controller.pets(true);
+  await waitFor(() => codex.sent.length > 0);
+  const list = codex.lastRequest();
+  expect(list.method).toBe("pet/list");
+  expect(list.params).toEqual({ includeData: false, metadataOnly: true } as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: list.id,
+    result: {
+      pets: [{ id: "custom:cat", folderName: "cat", displayName: "Cat" }],
+      avatars: [],
+    },
+  });
+  await waitFor(() => codex.lastRequest().method === "pet/read");
+  const read = codex.lastRequest();
+  expect(read.params).toEqual({ id: "custom:cat" } as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: read.id,
+    result: {
+      id: "custom:cat",
+      displayName: "Cat",
+      spritesheetMimeType: "image/webp",
+      spritesheetDataUrl: "data:image/webp;base64,AAAA",
+    },
+  });
+  const pets = await pending;
+  expect(pets.length).toBe(1);
+  expect(pets[0].spritesheetDataUrl).toBe("data:image/webp;base64,AAAA");
+  expect(pets[0].displayName).toBe("Cat");
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("a voice clip carries its real duration and provider errors read as sentences", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const clip = {
+    fileName: "memo.wav",
+    mimeType: "audio/wav" as const,
+    byteCount: 48_044,
+    durationMs: 3_000,
+  };
+  const pending = controller.transcribeVoice("AAAA", clip);
+  await waitFor(() => codex.sent.length > 0);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("voice/transcribe");
+  expect(request.params).toEqual({
+    mimeType: "audio/wav",
+    audioBase64: "AAAA",
+    sampleRateHz: 24_000,
+    durationMs: 3_000,
+  } as never);
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { text: "  hi there  " } });
+  expect(await pending).toBe("hi there");
+
+  // A bridge error carries its code in `data.errorCode`.
+  const failed = controller.transcribeVoice("AAAA", clip);
+  await waitFor(() => codex.lastRequest().method === "voice/transcribe" && codex.sent.length > 1);
+  const retry = codex.lastRequest();
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: retry.id,
+    error: {
+      code: -32000,
+      message: "Your ChatGPT login has expired. Sign in again.",
+      data: { errorCode: "auth_rejected" },
+    },
+  });
+  let message = "";
+  try {
+    await failed;
+  } catch (error) {
+    message = error instanceof Error ? error.message : String(error);
+  }
+  expect(message).toContain("expired");
+
+  controller.stop();
+  bridge.stop();
+});

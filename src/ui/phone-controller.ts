@@ -4,7 +4,6 @@
 // UI-shaped surface App.tsx needs. Everything is injectable so the same
 // controller is exercised headlessly in tests.
 
-import type { JsonValue } from "../core/json";
 import { createPhoneSession, type PhoneConnectionState, type PhoneSession } from "../client/phone-session";
 import { createMemoryProfileStore, type PhoneProfile, type PhoneProfileStore } from "../client/profile";
 import type { RelayConnector } from "../relay/client";
@@ -45,6 +44,15 @@ import {
   type PhoneModelOption,
 } from "./phone-models";
 import { decodeFileMatches, rankFileMatches, type PhoneFileMatch } from "./phone-files";
+import {
+  decodeOpencodeModels,
+  isOpencodeThread,
+  opencodeThreadStartParams,
+  tierForModelId,
+  type OpencodeModelOption,
+  type OpencodeTier,
+} from "./phone-opencode";
+import { decodePets, decodePet, type PetCatalogEntry } from "./pet-atlas";
 import {
   currentCallback,
   currentLogin,
@@ -98,7 +106,20 @@ import {
   namesField,
   type PhoneAccessMode,
 } from "./phone-access";
-import { asTrimmedString, firstString, isJsonObject, type JsonObject } from "../core/json";
+import { RpcRequestError } from "../codex/rpc";
+import { asTrimmedString, firstString, isJsonObject, type JsonObject, type JsonValue } from "../core/json";
+import { voiceFailureMessage, voiceTranscribeParams, type VoiceClip } from "./phone-voice";
+
+/** The Mac uploads the clip, so this budget follows the bridge's own (175 s). */
+export const VOICE_TRANSCRIBE_TIMEOUT_MS = 180_000;
+
+/** `data.errorCode` on a bridge error, e.g. `auth_rejected`. */
+function rpcErrorCode(error: RpcRequestError): string {
+  const data = error.data;
+  if (!isJsonObject(data)) return "";
+  const code = data.errorCode;
+  return typeof code === "string" ? code : "";
+}
 import {
   accountRows,
   normalizeThreadList,
@@ -184,6 +205,19 @@ export interface PhoneUiController {
   activity(threadId: string): PhoneActivityEntry | null;
   /** Notifications received from the Mac while connected. */
   notificationFeed(): Array<{ method: string; summary: string }>;
+  /**
+   * The OpenCode model catalogue the Mac reports. Cached per connection, like
+   * `modelOptions`, because it changes with what is installed rather than with
+   * the task.
+   */
+  opencodeModels(force?: boolean): Promise<OpencodeModelOption[]>;
+  /**
+   * Opens a task on OpenCode instead of Codex. The bridge needs the runtime
+   * provider up front; there is no way to move an existing Codex task over.
+   */
+  startOpencodeThread(input: { cwd: string; modelId: string; variant?: string; title?: string }): Promise<string | null>;
+  /** The Codex pet packages the Mac has, with their sprite sheets on request. */
+  pets(includeData?: boolean): Promise<PetCatalogEntry[]>;
   openThreadModel(threadId: string): ThreadModel | null;
   sendPrompt(threadId: string, text: string): Promise<string | null>;
   /** Sends a prompt with local image attachments (base64) as `turn/start` input parts. */
@@ -281,8 +315,18 @@ export interface PhoneUiController {
   ): Promise<JsonValue>;
   /** Any bridge method the phone acts on directly (goals, desktop handoff, git, pets). */
   request(method: string, params?: JsonValue): Promise<JsonValue>;
+  /**
+   * `voice/transcribe`, with the provider's own budget. The Mac uploads the
+   * clip to ChatGPT, so the phone's default request timeout is too short.
+   */
+  transcribeVoice(audioBase64: string, clip: VoiceClip): Promise<string>;
   /** Fires whenever a server request arrives or is answered, so the UI can re-render. */
   onPendingChange(handler: () => void): void;
+  /**
+   * Every notification the Mac pushes, for surfaces that must act on one
+   * immediately (a completion alert, a badge). Returns the unsubscribe.
+   */
+  onNotification(handler: (method: string, params: JsonObject) => void): () => void;
   /** Prompts typed while a turn was running, drained by the next send. */
   queuedPrompts(threadId: string): string[];
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
@@ -406,7 +450,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // `model/list` runs once per connection; the catalog changes with the account,
   // not with the task, and the picker can force a refresh.
   let modelCatalog: PhoneModelOption[] = [];
-  /** `null` until `collaborationMode/list` has answered once. */
+  // OpenCode's catalogue is cached the same way: re-reading it starts or touches
+  // the Mac's `opencode serve`, so it is read on demand and never on a timer.
+  let opencodeCatalog: OpencodeModelOption[] = [];  /** `null` until `collaborationMode/list` has answered once. */
   let planSupport: boolean | null = null;
   const accountAlerts: string[] = [];
   // The ChatGPT sign-in this phone is driving: the login Codex started and the
@@ -1123,6 +1169,75 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       modelCatalog = normalizeModelList(value);
       return [...modelCatalog];
     },
+    opencodeModels: async (force = false) => {
+      if (opencodeCatalog.length && !force) return [...opencodeCatalog];
+      const current = requireSession("Loading OpenCode models");
+      try {
+        opencodeCatalog = decodeOpencodeModels(
+          (await current.rpc.request("remodex/opencode/models", {} as JsonValue)) as JsonValue
+        );
+      } catch (error) {
+        // No OpenCode on this Mac is a normal answer, not a broken phone.
+        opencodeCatalog = [];
+        throw error;
+      }
+      return [...opencodeCatalog];
+    },
+    startOpencodeThread: async (input) => {
+      const current = requireSession("Starting an OpenCode task");
+      const modelId = input.modelId.trim();
+      if (!modelId) throw new Error("Choose an OpenCode model first.");
+      const params = opencodeThreadStartParams({
+        cwd: input.cwd,
+        modelId,
+        variant: input.variant,
+        title: input.title,
+      });
+      const reply = (await current.rpc.request("thread/start", params as unknown as JsonValue)) as JsonValue;
+      const thread = isJsonObject(reply) ? reply.thread : null;
+      if (!isJsonObject(thread)) return null;
+      const threadId = asTrimmedString(thread.id);
+      if (threadId) {
+        // A fresh task starts on the model the phone picked, so the next turn
+        // keeps sending the `provider/model` id OpenCode expects.
+        lastModelByThread.set(threadId, modelId);
+        turnOptionsByThread.set(threadId, {
+          ...turnOptionsFor(threadId),
+          model: modelId,
+          effort: input.variant ?? "",
+        });
+      }
+      return threadId || null;
+    },
+    pets: async (includeData = true) => {
+      const current = requireSession("Loading Codex pets");
+      // `pet/list` stays metadata-only: the sheets are megabytes each, and only
+      // the pet on screen needs one.
+      const value = (await current.rpc.request("pet/list", {
+        includeData: false,
+        metadataOnly: true,
+      } as JsonValue)) as JsonValue;
+      const listed = decodePets(value);
+      if (!includeData) return listed;
+      const hydrated: PetCatalogEntry[] = [];
+      for (const pet of listed) {
+        if (pet.spritesheetDataUrl) {
+          hydrated.push(pet);
+          continue;
+        }
+        try {
+          // `pet/read` answers with the pet itself, not a list.
+          const read = decodePet(
+            (await current.rpc.request("pet/read", { id: pet.id } as JsonValue)) as JsonValue
+          );
+          hydrated.push(read ?? pet);
+        } catch {
+          // A pet without a readable sheet simply cannot be drawn here.
+          hydrated.push(pet);
+        }
+      }
+      return hydrated;
+    },
     listThreads: async () => {
       const current = requireSession("Loading tasks");
       const value = (await current.listThreads({ limit: 50 })) as JsonValue;
@@ -1369,6 +1484,32 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       }
       return session.rpc.request(method, params);
     },
+    transcribeVoice: async (audioBase64, clip) => {
+      if (!session || snapshot.state !== "encrypted") {
+        throw new Error("This phone is not connected to a Mac yet.");
+      }
+      let reply: JsonValue;
+      try {
+        // The Mac uploads the clip; ChatGPT can take a while to answer.
+        reply = await session.rpc.request("voice/transcribe", voiceTranscribeParams(clip, audioBase64), {
+          timeoutMs: VOICE_TRANSCRIBE_TIMEOUT_MS,
+        });
+      } catch (error) {
+        // A bridge error carries its code in `data.errorCode`; anything else is
+        // a transport failure with only a message.
+        const code = error instanceof RpcRequestError ? rpcErrorCode(error) : "";
+        const message = error instanceof Error ? error.message : String(error);
+        throw new Error(voiceFailureMessage(code, message));
+      }
+      const record = isJsonObject(reply) ? reply : null;
+      const text = record ? asTrimmedString(record.text ?? record.transcript) : "";
+      if (!text) {
+        const message = record ? (asTrimmedString(record.message) ?? "") : "";
+        throw new Error(voiceFailureMessage("", message || "The Mac returned no transcript."));
+      }
+      return text;
+    },
+    onNotification: (handler) => watchNotification(handler),
     onPendingChange: (handler) => {
       pendingHandlers.push(handler);
     },

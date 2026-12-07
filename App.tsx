@@ -1,8 +1,28 @@
-import { Clipboard, Image, Picker, Scroll, Text, UrlScheme, View, effect, mount, openUrl, platform, signal } from "nsh";
+import {
+  Clipboard,
+  Image,
+  Notifications,
+  Picker,
+  Scroll,
+  Text,
+  UrlScheme,
+  View,
+  effect,
+  mount,
+  openUrl,
+  platform,
+  signal,
+} from "nsh";
 import { Button, DiffView, Editor, Select, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
 import type { JsonValue } from "./src/core/json";
+import {
+  alertToClose,
+  badgeAfterFinish,
+  completionAlert,
+  failureMessageOf,
+} from "./src/ui/phone-alerts";
 
 import { PREVIEW_NOTICE, previewController } from "./src/ui/controller";
 import type { BridgeController, BridgeControllerSettings } from "./src/ui/controller";
@@ -52,10 +72,35 @@ import {
   previewMemo,
 } from "./src/ui/phone-file-preview";
 import {
+  VOICE_MAX_BYTES,
+  prepareVoiceClip,
+  voiceButtonState,
+  voiceClipLabel,
+  voiceFailureMessage,
+  type VoiceClip,
+  type VoicePhase,
+} from "./src/ui/phone-voice";
+import {
   diffForTurn,
   revertBlockReason,
   revertSummary,
 } from "./src/ui/phone-revert";
+import {
+  PET_DEFAULT_POSITION,
+  petLabel,
+  petNeedsSpritesheet,
+  petPhaseForStatus,
+  petStatusFromActivity,
+  type PetCatalogEntry,
+  type PetStatus,
+} from "./src/ui/pet-atlas";
+import { PetPane } from "./src/ui/pet-view";
+import {
+  findModel,
+  opencodePickerItems,
+  opencodeVariantItems,
+  type OpencodeModelOption,
+} from "./src/ui/phone-opencode";
 import {
   goalChip,
   goalIsResumable,
@@ -334,6 +379,8 @@ function App() {
   const phoneAccountRows = signal<DetailRow[]>([]);
   const phoneAccountAlert = signal("");
   let accountRevisionSeen = 0;
+  // Finishes that arrived while another task was open; the badge mirrors them.
+  let unreadFinishes = 0;
   // Sign-in state: `idle` (nothing started), `pending` (a link is open in a
   // browser) or `done` (the call-back reached Codex on this visit).
   const phoneLoginLink = signal("");
@@ -356,11 +403,22 @@ function App() {
   const phoneGitProgress = signal<string[]>([]);
   const phoneGitBusy = signal(false);
   const phoneTerminalInput = signal("");
+  const phoneTerminalStatus = signal("");
   const phonePushToken = signal("");
   const phonePushEnv = signal("development");
-  const phoneVoiceAudio = signal("");
   const phoneVoiceResult = signal("");
-  const phonePetLines = signal<string[]>([]);
+  // Voice: nsh has no microphone, so the phone validates a clip the user picked
+  // or pasted and lets the Mac upload it to ChatGPT.
+  const phoneVoiceClip = signal<{ clip: VoiceClip; audioBase64: string } | null>(null);
+  const phoneVoicePhase = signal<VoicePhase>("idle");
+  // The Codex pet catalogue and the one on stage.
+  const phonePets = signal<PetCatalogEntry[]>([]);
+  const phonePetId = signal("");
+  // OpenCode: its catalogue, the model a new task starts on, and the checkout.
+  const phoneOpencodeModels = signal<OpencodeModelOption[]>([]);
+  const phoneOpencodeModelId = signal("");
+  const phoneOpencodeVariant = signal("");
+  const phoneOpencodeCwd = signal("");
   const phoneLiveProblem = signal<string | null>(null);
 
   function refreshSnapshot(): void {
@@ -814,6 +872,22 @@ function App() {
       .map((entry) => entry.summary);
   }
 
+  /** `terminal/status` and `terminal/*` replies, so the shell row shows its state. */
+  function refreshPhoneTerminalStatus(): void {
+    void runPhoneMethod("terminal/status", {}).then((reply) => {
+      const record = reply && typeof reply === "object" ? (reply as Record<string, JsonValue>) : null;
+      const result = record && record.result && typeof record.result === "object"
+        ? (record.result as Record<string, JsonValue>)
+        : record;
+      const running = Boolean(result?.running);
+      const chars = typeof result?.bufferedChars === "number" ? result.bufferedChars : 0;
+      const shell = typeof result?.shell === "string" ? result.shell : "";
+      phoneTerminalStatus.set(
+        running ? `${shell || "shell"} · running · ${chars} chars buffered` : "No shell running on the Mac."
+      );
+    });
+  }
+
   function requirePhoneLink(task: string): PhoneUiController | null {
     const active = phone();
     if (!active) return null;
@@ -838,13 +912,6 @@ function App() {
       }
       if (method === "voice/transcribe" && typeof record?.text === "string") {
         phoneVoiceResult.set(record.text);
-      }
-      if (method === "pet/list" && Array.isArray(record?.pets)) {
-        phonePetLines.set(
-          (record.pets as Array<{ displayName?: string; folderName?: string }>).map(
-            (pet) => pet.displayName || pet.folderName || "unnamed pet",
-          ),
-        );
       }
       return result;
     } catch (error) {
@@ -924,18 +991,155 @@ function App() {
     if (sent !== null) phoneTerminalInput.set("");
   }
 
+  /** Loads a clip from Files and measures it here, the way the Swift preflight does. */
+  async function loadVoiceClip(): Promise<void> {
+    try {
+      const [picked] = await Picker.pickFiles({
+        filters: [{ name: "Audio", extensions: ["wav", "m4a", "mp4"] }],
+        maxSize: VOICE_MAX_BYTES,
+      });
+      if (!picked) return;
+      if (!picked.file) {
+        phoneVoicePhase.set("failed");
+        phoneVoiceResult.set("That clip is larger than 10 MB.");
+        return;
+      }
+      const bytes = new Uint8Array(await picked.file.arrayBuffer());
+      // A data: URL prefix is legal base64, so strip anything that is not one.
+      const prepared = prepareVoiceClip({ name: picked.name, mimeType: picked.type, bytes });
+      if (!prepared.ok) {
+        phoneVoicePhase.set("failed");
+        phoneVoiceResult.set(prepared.message);
+        return;
+      }
+      phoneVoiceClip.set({ clip: prepared.clip, audioBase64: toBase64(bytes) });
+      phoneVoicePhase.set("ready");
+      phoneVoiceResult.set(voiceClipLabel(prepared.clip));
+    } catch (error) {
+      phoneVoicePhase.set("failed");
+      phoneVoiceResult.set(`That clip could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
   async function transcribeOnPhone(): Promise<void> {
-    const audio = phoneVoiceAudio().trim();
-    if (!audio) {
-      pushPhoneToolLine("Paste base64 WAV (24 kHz mono) or M4A first.");
+    const loaded = phoneVoiceClip();
+    if (!loaded) {
+      phoneVoicePhase.set("failed");
+      phoneVoiceResult.set(voiceButtonState("idle", true).label);
       return;
     }
-    await runPhoneMethod("voice/transcribe", {
-      audioBase64: audio,
-      mimeType: audio.startsWith("data:audio/mp4") ? "audio/mp4" : "audio/wav",
-      sampleRateHz: 24000,
-      durationMs: 1000,
-    });
+    const active = phone();
+    if (!active) return;
+    phoneVoicePhase.set("transcribing");
+    try {
+      const text = await active.transcribeVoice(loaded.audioBase64, loaded.clip);
+      phoneVoicePhase.set("done");
+      phoneVoiceResult.set(text);
+      phoneVoiceClip.set(null);
+      pushPhoneToolLine(`Transcribed ${text.length} characters.`);
+    } catch (error) {
+      phoneVoicePhase.set("failed");
+      phoneVoiceResult.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function clearVoiceClip(): void {
+    phoneVoiceClip.set(null);
+    phoneVoicePhase.set("idle");
+    phoneVoiceResult.set("");
+  }
+
+  /** `pet/list` stays metadata-only; only the pet on stage pulls its sheet. */
+  async function loadPets(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      phonePets.set(await active.pets(false));
+      const first = phonePets()[0];
+      if (!phonePetId() && first) phonePetId.set(first.id);
+    } catch (error) {
+      pushPhoneToolLine(`Pets unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function showPet(id: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    phonePetId.set(id);
+    const loaded = phonePets().find((pet) => pet.id === id);
+    if (loaded?.spritesheetDataUrl) return;
+    try {
+      const [hydrated] = await active.pets(true);
+      if (hydrated) {
+        phonePets.set(phonePets().map((pet) => (pet.id === hydrated.id ? hydrated : pet)));
+      }
+    } catch (error) {
+      pushPhoneToolLine(`That pet could not be read: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  function activePet(): PetCatalogEntry | null {
+    return phonePets().find((pet) => pet.id === phonePetId()) ?? null;
+  }
+
+  /** The pet reacts to whatever the open task is doing, as the Mac reports it. */
+  function petStatus() {
+    const open = phoneSelected();
+    const entry = open ? phone()?.activity(open.id) : null;
+    return petStatusFromActivity(
+      entry
+        ? [
+            {
+              runtime: entry.runtime,
+              approvalRequired: entry.approvalRequired,
+              userInputRequired: entry.userInputRequired,
+              lastOutcome: entry.lastOutcome ?? "",
+            },
+          ]
+        : []
+    );
+  }
+
+  async function loadOpencodeModels(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      const models = await active.opencodeModels();
+      phoneOpencodeModels.set(models);
+      if (!phoneOpencodeModelId() && models[0]) phoneOpencodeModelId.set(models[0].id);
+    } catch (error) {
+      pushPhoneToolLine(`OpenCode models unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function startOpencodeTask(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    const cwd = phoneOpencodeCwd().trim();
+    if (!cwd) {
+      pushPhoneToolLine("Type the checkout path for the new OpenCode task.");
+      return;
+    }
+    const modelId = phoneOpencodeModelId().trim();
+    if (!modelId) {
+      pushPhoneToolLine("Pick an OpenCode model first.");
+      return;
+    }
+    try {
+      const threadId = await active.startOpencodeThread({
+        cwd,
+        modelId,
+        variant: phoneOpencodeVariant().trim() || undefined,
+      });
+      if (!threadId) {
+        pushPhoneToolLine("The Mac did not return a task id.");
+        return;
+      }
+      pushPhoneToolLine(`Started ${threadId} on ${modelId}.`);
+      await refreshPhoneThreads();
+    } catch (error) {
+      pushPhoneToolLine(`OpenCode task failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   async function registerPhonePushToken(): Promise<void> {
@@ -994,6 +1198,12 @@ function App() {
   async function openPhoneThread(thread: { id: string; title?: string | null }): Promise<void> {
     const active = phone();
     if (!active) return;
+    // Opening the task that finished clears its alert and its share of the badge.
+    if (unreadFinishes > 0) {
+      unreadFinishes = 0;
+      void Notifications.close(alertToClose(thread.id)).catch(() => undefined);
+      void Notifications.setBadge(0).catch(() => undefined);
+    }
     busy.set(true);
     try {
       const model = await active.threadModel(thread.id);
@@ -1756,6 +1966,24 @@ function App() {
       }
       refreshPhone();
       active.onPendingChange(() => refreshPhoneFeed());
+      // A turn that settles while the user is looking elsewhere should reach
+      // them the way the original app does: a system notification, not a row
+      // they have to find. The badge carries the count of unread finishes.
+      active.onNotification((method, params) => {
+        if (method !== "turn/completed" && method !== "turn/failed") return;
+        const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+        const alert = completionAlert({
+          method,
+          threadId,
+          openThreadId: phoneSelected()?.id ?? null,
+          title: phoneThreads().find((thread) => thread.id === threadId)?.title ?? null,
+          failureMessage: failureMessageOf(params),
+        });
+        if (!alert) return;
+        void Notifications.show(alert).catch(() => undefined);
+        void Notifications.setBadge(badgeAfterFinish(unreadFinishes + 1)).catch(() => undefined);
+        unreadFinishes += 1;
+      });
       active.onStateChange(() => {
         refreshPhone();
         refreshPhoneFeed();
@@ -2112,8 +2340,12 @@ function App() {
         {card("Shell on the Mac", "Start, type into and stop the bridge-owned shell; output streams back.", (
           <View class="gap-2">
             <View class="flex-row gap-2">
-              <ActionButton label="Start shell" onPress={() => void runPhoneMethod("terminal/start", {})} disabled={busy()} />
-              <ActionButton label="Shell status" onPress={() => void runPhoneMethod("terminal/status", {})} disabled={busy()} />
+              <ActionButton
+                label="Start shell"
+                onPress={() => void runPhoneMethod("terminal/start", {}).then(() => refreshPhoneTerminalStatus())}
+                disabled={busy()}
+              />
+              <ActionButton label="Shell status" onPress={() => refreshPhoneTerminalStatus()} disabled={busy()} />
               <ActionButton label="Stop shell" onPress={() => void runPhoneMethod("terminal/stop", {})} disabled={busy()} />
             </View>
             <Editor
@@ -2123,49 +2355,119 @@ function App() {
               placeholder="ls -la"
               onChange={(event: { value: string }) => phoneTerminalInput.set(event.value)}
             />
-            <ActionButton label="Send command" onPress={() => void writeToPhoneTerminal()} disabled={busy()} />
+            <ActionButton
+              label="Send command"
+              onPress={() => void writeToPhoneTerminal().then(() => refreshPhoneTerminalStatus())}
+              disabled={busy()}
+            />
+            {phoneTerminalStatus() ? (
+              <Text class="text-[11px] text-muted-foreground">{phoneTerminalStatus()}</Text>
+            ) : null}
             {phoneTerminalLines().length ? (
-              <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
-                {phoneTerminalLines().slice(-8).map((line) => (
-                  <Text class="font-mono text-[10px] text-foreground">{line}</Text>
-                ))}
+              <Scroll class="max-h-40 rounded-(--radius) bg-muted p-2">
+                <View class="gap-0.5">
+                  {phoneTerminalLines()
+                    .slice(-40)
+                    .map((line) => (
+                      <Text class="font-mono text-[10px] text-foreground">{line}</Text>
+                    ))}
+                </View>
+              </Scroll>
+            ) : null}
+          </View>
+        ))}
+        {card(
+          "Voice",
+          "The Mac uploads the clip to ChatGPT with your own login. nsh has no microphone, so load a clip from Files.",
+          (
+            <View class="gap-2">
+              <View class="flex-row gap-2">
+                <ActionButton label="Load clip" onPress={() => void loadVoiceClip()} disabled={busy()} />
+                <ActionButton
+                  label={voiceButtonState(phoneVoicePhase(), phoneSnapshot().state === "encrypted").label}
+                  onPress={() => void transcribeOnPhone()}
+                  disabled={
+                    busy() ||
+                    voiceButtonState(phoneVoicePhase(), phoneSnapshot().state === "encrypted").disabled
+                  }
+                />
+              </View>
+              <View class="flex-row gap-2">
+                <ActionButton label="Prewarm" onPress={() => void runPhoneMethod("voice/prewarm", {})} disabled={busy()} />
+                <ActionButton label="Auth" onPress={() => void runPhoneMethod("voice/resolveAuth", {})} disabled={busy()} />
+              </View>
+              {phoneVoiceClip() ? (
+                <Text class="text-[11px] text-muted-foreground">{voiceClipLabel(phoneVoiceClip()!.clip)}</Text>
+              ) : null}
+              {phoneVoiceResult() ? <Text class="text-xs text-foreground">{phoneVoiceResult()}</Text> : null}
+            </View>
+          )
+        )}
+        {card("OpenCode", "Tasks can run on OpenCode instead of Codex; the model decides which provider.", (
+          <View class="gap-2">
+            <View class="flex-row gap-2">
+              <ActionButton label="List models" onPress={() => void loadOpencodeModels()} disabled={busy()} />
+              <ActionButton label="Health" onPress={() => void runPhoneMethod("opencode/health", {})} disabled={busy()} />
+            </View>
+            {phoneOpencodeModels().length ? (
+              <View class="gap-2">
+                <Select
+                  items={opencodePickerItems(phoneOpencodeModels())}
+                  value={phoneOpencodeModelId() || null}
+                  placeholder="OpenCode model"
+                  onChange={(event: { value: string | null }) => phoneOpencodeModelId.set(event.value ?? "")}
+                />
+                <Select
+                  items={opencodeVariantItems(
+                    phoneOpencodeModels().find((model) => model.id === phoneOpencodeModelId()) ?? null
+                  )}
+                  value={phoneOpencodeVariant() || null}
+                  placeholder="effort"
+                  onChange={(event: { value: string | null }) => phoneOpencodeVariant.set(event.value ?? "")}
+                />
+                <Editor
+                  value={phoneOpencodeCwd()}
+                  language="plaintext"
+                  lineNumbers={false}
+                  placeholder="Checkout path on the Mac (/repo)"
+                  onChange={(event: { value: string }) => phoneOpencodeCwd.set(event.value)}
+                />
+                <ActionButton
+                  label="Start OpenCode task"
+                  onPress={() => void startOpencodeTask()}
+                  disabled={busy() || !phoneOpencodeModelId()}
+                />
               </View>
             ) : null}
           </View>
         ))}
-        {card("Voice", "Transcription runs on the Mac: WAV 24 kHz mono or M4A, sent as base64.", (
-          <View class="gap-2">
-            <Editor
-              value={phoneVoiceAudio()}
-              language="plaintext"
-              lineNumbers={false}
-              placeholder="base64 audio"
-              onChange={(event: { value: string }) => phoneVoiceAudio.set(event.value)}
-            />
-            <View class="flex-row gap-2">
-              <ActionButton label="Transcribe" onPress={() => void transcribeOnPhone()} disabled={busy()} />
-              <ActionButton label="Prewarm" onPress={() => void runPhoneMethod("voice/prewarm", {})} disabled={busy()} />
-              <ActionButton label="Auth" onPress={() => void runPhoneMethod("voice/resolveAuth", {})} disabled={busy()} />
-            </View>
-            {phoneVoiceResult() ? <Text class="text-xs text-foreground">{phoneVoiceResult()}</Text> : null}
-          </View>
-        ))}
-        {card("OpenCode", "Model catalogue the Mac's OpenCode runtime reports.", (
+        {card("Codex pets", "The sprite sheet the Codex desktop app installed on this Mac.", (
           <View class="gap-2">
             <View class="flex-row gap-2">
-              <ActionButton label="List models" onPress={() => void runPhoneMethod("remodex/opencode/models", {})} disabled={busy()} />
-              <ActionButton label="Health" onPress={() => void runPhoneMethod("opencode/health", {})} disabled={busy()} />
+              <ActionButton label="Load pets" onPress={() => void loadPets()} disabled={busy()} />
+              <ActionButton label="Read sheet" onPress={() => void showPet(activePet()?.id ?? phonePetId())} disabled={busy() || !phonePetId()} />
             </View>
-          </View>
-        ))}
-        {card("Codex pets", "Sprite sheets installed by the Codex desktop app on the Mac.", (
-          <View class="gap-2">
-            <ActionButton label="List pets" onPress={() => void runPhoneMethod("pet/list", {})} disabled={busy()} />
-            {phonePetLines().length ? (
-              <View class="gap-0.5">
-                {phonePetLines().map((name) => (
-                  <Text class="text-[11px] text-muted-foreground">{name}</Text>
-                ))}
+            {phonePets().length ? (
+              <View class="gap-2">
+                <Select
+                  items={phonePets().map((pet) => ({ value: pet.id, title: petLabel(pet) }))}
+                  value={phonePetId() || null}
+                  placeholder="pet"
+                  onChange={(event: { value: string | null }) => void showPet(event.value ?? "")}
+                />
+                {activePet()?.spritesheetDataUrl ? (
+                  <PetPane
+                    petName={petLabel(activePet() ?? null)}
+                    dataUrl={activePet()?.spritesheetDataUrl ?? ""}
+                    phase={petPhaseForStatus(petStatus())}
+                    status={petStatus()}
+                    detail={phoneSelected()?.title ?? null}
+                  />
+                ) : (
+                  <Text class="text-[11px] text-muted-foreground">
+                    Tap the pet to load its sprite sheet.
+                  </Text>
+                )}
               </View>
             ) : null}
           </View>

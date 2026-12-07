@@ -249,7 +249,9 @@ test("the phone tools screen drives git, shell, voice, pets and push", async () 
     "Send command",
     "Register this phone",
     "Commit changes",
-    "List pets",
+    "Load pets",
+    "Load clip",
+    "List models",
   ]) {
     expect(texts.includes(label)).toBe(true);
   }

@@ -37,11 +37,12 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
 | Composer runtime parity: Fast mode sends `serviceTier: "priority"`, plan mode sends `collaborationMode: { mode: "plan", settings }`, neither appears when both are off | `src/ui/phone-controller.ts`, `src/client/phone-session.ts`, `App.tsx` | ✅ 2 tests (controller + App) |
 | Phone actions: image attachments (`{type:"image", url}`), prompt answers and approvals as JSON-RPC results, queueing that drains on turn end, steer with `expectedTurnId` | `src/ui/phone-controller.ts`, `src/client/phone-session.ts` | ✅ 4 tests |
+| Completion alerts: a turn that settles while another task is open becomes a system notification (no duplicate when the run fails) and counts on the app badge, cleared when that task is opened | `src/ui/phone-alerts.ts`, `App.tsx` | ✅ 8 tests |
 | Bridge tool screen: git status/diff (DiffView)/log, pets, OpenCode models, voice transcription, push registration, shell start/stop, photo-library picker, bridge log | `App.tsx` | ✅ 2 UI tests |
 | Shell on the Mac behind `terminal/start|write|stop|status`, output streamed as `remodex/terminal/output` | `src/bridge/terminal.ts` | ✅ 2 tests |
 | In-process relay for tests and previews (4001/4002/4003 semantics) | `src/client/memory-relay.ts` | ✅ covered by the client tests |
 | Phone role in the same window (Pair / Tasks grouped by project with automation badges and Fork / Archive / Rename actions / Tools / Account with usage limits, `model/list`-driven model, effort, Fast and access-mode pickers, fast + plan mode toggles (plan gated by `collaborationMode/list`), answer + approval controls, one-shot retry approval for `item/autoApprovalReview` denials, Compact, undo a turn's changes (`workspace/revertPatch*`), a goal card (start/pause/resume/clear, optional token budget, `thread/goal/*`), tapping a touched file to preview it (`workspace/readFile`, or `workspace/readImage` with a 1600 px preview, both with an unchanged-file memo), the turn Git toolbar (Initialize / Update / Commit / Push / Commit & Push / Commit, Push & PR / Create PR / Discard, gated by repo state, with `git/stackedAction/progress` phases), image data-URL attachment, @skill/@plugin mentions plus `fuzzyFileSearch` path completion, live per-task activity (`remodex/activity/subscribe` → "Running" / "Needs approval" / "Failed" on each row, resubscribed after a revision gap), live per-task activity badges from `remodex/activity/updated`, notification feed) | `App.tsx`, `src/ui/live-phone.ts`, `src/ui/phone-views.ts`, `src/ui/phone-models.ts`, `src/ui/phone-access.ts`, `src/ui/phone-usage.ts`, `src/ui/phone-mentions.ts`, `src/ui/phone-files.ts`, `src/ui/phone-revert.ts`, `src/ui/phone-file-preview.ts`, `src/ui/phone-images.ts`, `src/ui/phone-git.ts`, `src/ui/phone-goal.ts`, `src/ui/phone-guardian.ts`, `src/ui/phone-activity.ts`, `src/client/profile.ts` | ✅ 17 App tests |
-| Phone Tools tab: git status/diff/branches/log/commit/pull/push, shell start/write/stop with streamed `remodex/terminal/output`, voice transcribe/prewarm/auth, Codex pets, OpenCode models/health, APNs registration — every call travels the E2EE channel to a bridge handler, and an unpaired phone says so instead of faking a reply | `App.tsx`, `tests/phone-tools.test.ts` | ✅ 3 channel tests + 2 App tests |
+| Phone Tools tab: git status/diff/branches/log/commit/pull/push, shell start/write/stop with streamed `remodex/terminal/output` and a live shell status line, a voice clip loaded from Files and validated here (`prepareVoiceClip`, then `voice/transcribe` with a 180 s budget), an animated Codex pet drawn from its 8×9 sprite atlas on a `<Canvas>` and reacting to the open task, an OpenCode model/effort picker that starts a task on the OpenCode runtime, and APNs registration — every call travels the E2EE channel to a bridge handler, and an unpaired phone says so instead of faking a reply | `App.tsx`, `src/ui/phone-voice.ts`, `src/ui/pet-atlas.ts`, `src/ui/pet-view.tsx`, `src/ui/phone-opencode.ts` | ✅ 8 voice + 9 pet + 6 OpenCode + 8 alert tests + 2 App tests |
 | `wss://` relay socket on every host (Rust tungstenite, non-blocking `poll(0)` read loop, TCP read timeout armed after the TLS handshake) with an `nsh` WebSocket fallback when the native crate is unavailable | `ext/remodex-native/src/lib.rs`, `src/relay/native-connector.ts`, `src/bridge/desktop.ts` | ✅ real-TLS Rust test |
 | ChatGPT sign-in lifecycle: `account/status/read` reports `pending_login` while Codex is authenticating, `account/login/openOnMac` opens the real URL with `open` (`unsupported_platform` off macOS, `missing_auth_url` without one), `account/login/complete` forwards the call-back and clears the record, and the phone mirrors the login per Mac (reused until its deadline, call-back valid for ten minutes, `phodex://auth/gpt/callback` only) so a deep link resumes it | `src/bridge/pending-login.ts`, `src/ui/phone-login.ts`, `src/ui/phone-links.ts`, `App.tsx` | ✅ 16 tests |
 | Thread/account/desktop actions answered on the Mac (`thread/archive|unarchive|fork|generateTitle|name/set|turns/list|search|goal/*`, `account/login/cancel|complete|logout|openOnMac`, `remodex/activity/*`, `desktop/preferences/*`, `desktop/wakeDisplay`) | `src/bridge/threads.ts` | ✅ 7 tests |
@@ -49,7 +50,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **405 passed / 0 failed** across 47 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **442 passed / 0 failed** across 50 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -95,9 +96,9 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 405 passed / 0 failed, 47 files (repeated clean runs) |
+| nsh test suite | `nsh test` | 442 passed / 0 failed, 50 files (repeated clean runs) |
 | Bridge test files | `ls tests/bridge-*.test.ts` | activity projection + delivery, checkpoints, revert, handoff guard, thread meta, threads, workspace, router, session |
-| nsh bundle | `nsh build` | 650 KB JS + 1.7 MB bytecode |
+| nsh bundle | `nsh build` | 685 KB JS + 1.8 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Live activity pushes | `nsh test tests/bridge-activity.test.ts tests/phone-activity.test.ts` | 15 passed: projection, coalescing at 225 ms, urgent flush, revision gaps, resubscribe, badges |
@@ -121,7 +122,7 @@ iPhone talking to a second physical Mac.
     "fs": { "read": ["${homeDir}", "${dataDir}"], "write": ["${homeDir}", "${dataDir}"] },
     "process": { "execute": ["codex", "git", "gh", "echo", "zsh", "sh", "opencode", "caffeinate", "open", "launchctl", "which"], "env": ["HOME", "PATH", "USERPROFILE", "SystemRoot"] },
     "network": { "hosts": ["relay.remodex.dev", "*.remodex.dev", "localhost", "127.0.0.1", "chatgpt.com"], "sockets": ["127.0.0.1:9001"] },
-    "picker": true, "clipboard": true, "openUrl": true
+    "picker": true, "clipboard": true, "openUrl": true, "notifications": true
   }
 }
 ```
@@ -184,7 +185,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # iOS Simulator host (verified: builds + connects)
 nsh run --target web
 
-nsh test                # 405 tests, headless, no capabilities needed
+nsh test                # 442 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 10 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787
@@ -239,6 +240,7 @@ registration, `remodex/opencode/models`, `desktop/preferences/update`, `desktop/
 - `fs.read` and `fs.write`: `${homeDir}`, `${dataDir}` (the LaunchAgent plist and project edits both live under `$HOME`)
 - `network.hosts`: `relay.remodex.dev`, `*.remodex.dev`, `chatgpt.com`, `localhost`, `127.0.0.1`; `network.sockets`: `127.0.0.1:9001`
 - `picker`, `clipboard`, `openUrl`: enabled for attachment picking and link opening
+- `notifications`: enabled so a finished turn can raise a system alert and set the app badge
 
 The relay socket and HTTPS resolve use the Rust `Socket`/`Http` classes
 (`src/relay/native-connector.ts`), so they also work on hosts whose `websocket`/`fetch` bindings are

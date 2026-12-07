@@ -158,6 +158,38 @@ export function previewPhoneController(): PhoneUiController {
     }),
     revertApply: async () => ({ success: true, revertedFiles: ["src/ui/live-phone.ts"], conflicts: [], unsupportedReasons: [], stagedFiles: [] }),
     planModeSupported: async () => true,
+    opencodeModels: async () => [
+      {
+        id: "opencode/kimi-k2.5",
+        name: "kimi-k2.5",
+        providerId: "opencode",
+        providerName: "OpenCode Zen",
+        tier: "zen",
+        variants: [{ id: "high", reasoningEffort: "high" }],
+        defaultVariant: null,
+      },
+      {
+        id: "opencode/deepseek-v4-flash-free",
+        name: "deepseek-v4-flash-free",
+        providerId: "opencode",
+        providerName: "OpenCode Zen",
+        tier: "free",
+        variants: [],
+        defaultVariant: null,
+      },
+    ],
+    startOpencodeThread: async () => "opencode:ses_preview",
+    pets: async () => [
+      {
+        id: "custom:atlas",
+        folderName: "atlas",
+        displayName: "Atlas",
+        description: "A custom Codex pet.",
+        spritesheetDataUrl: "data:image/webp;base64,UklGRg==",
+        spritesheetMimeType: "image/webp",
+        spritesheetByteLength: 12_288,
+      },
+    ],
     skills: async () => [],
     plugins: async () => [],
     fileMatches: async (_roots, query) =>
@@ -230,7 +262,9 @@ export function previewPhoneController(): PhoneUiController {
     notificationFeed: () => [],
     pendingRequests: () => [],
     request: () => Promise.reject(new Error(PHONE_PREVIEW_NOTICE)),
+    transcribeVoice: async () => "This is a preview transcript.",
     onPendingChange: () => {},
+    onNotification: () => () => {},
     openThreadModel: () => null,
     openThread: async (threadId) => {
       const thread = sample.find((item) => item.id === threadId);
