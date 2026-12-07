@@ -7,8 +7,13 @@ compiles to a QuickJS bytecode bundle).
 The rewrite keeps the wire format **byte-for-byte compatible** with the shipping iPhone app and
 relay, so the original phone app pairs with this bridge without changes.
 
+Codex is the primary runtime. The same bridge also drives **OpenCode** and **Pi** through their own
+CLIs, and all three kinds of task share one list on the phone.
+
 ```
 iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──▶  this bridge (nsh)  ──stdio JSONL──▶  codex app-server
+                                                                                   ├─ HTTP ──▶  opencode serve
+                                                                                   └─ stdio JSONL ──▶  pi --mode rpc
         end-to-end encrypted, relay only forwards opaque frames
 ```
 
@@ -34,7 +39,8 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Rust relay server (WS routing, resolve, health, push endpoints) | `relay-server/` | ✅ 20 cargo tests + e2e |
 | Phone thread model (event soup → ordered messages, plan, prompts, token usage, diffs) | `src/client/thread-model.ts` | ✅ 6 tests |
 | Phone screens (search, kinds, plan, steer, settings, feed) | `src/ui/phone-views.ts`, `src/ui/phone-controller.ts` | ✅ 8 tests |
-| Subsystems: pets, voice, push, OpenCode, handoff, Pi | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts`, `pi.ts`, `pi-rpc.ts` | ✅ 19 tests |
+| Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
+| Pi runtime: JSON-lines RPC client, event translation, own thread registry, merged task list | `src/bridge/pi-rpc.ts`, `pi.ts` | ✅ 30 tests |
 | Composer runtime parity: Fast mode sends `serviceTier: "priority"`, plan mode sends `collaborationMode: { mode: "plan", settings }`, neither appears when both are off | `src/ui/phone-controller.ts`, `src/client/phone-session.ts`, `App.tsx` | ✅ 2 tests (controller + App) |
 | Phone actions: image attachments (`{type:"image", url}`), prompt answers and approvals as JSON-RPC results, queueing that drains on turn end, steer with `expectedTurnId` | `src/ui/phone-controller.ts`, `src/client/phone-session.ts` | ✅ 4 tests |
 | Floating pet companion: draggable over the phone shell, parked inside the window, remembering its spot in `Storage`, and animating the atlas row that matches the open task | `src/ui/pet-view.tsx`, `src/ui/pet-atlas.ts` | ✅ 13 tests |
@@ -97,6 +103,58 @@ Everything the original bridge exposes is either implemented here or listed belo
    itself forgets in `pi-threads.json`, and `thread/list` merges Pi rows with Codex rows by recency.
    Requires the `pi` CLI on the Mac; `remodex/pi/models` reads its catalogue from a short-lived child, so the picker fills in before the first task exists. Idle children are reaped, so at most four `pi` processes stay alive.
 
+## Pi support
+
+Pi ships no app-server, so the bridge cannot point at a runtime the way it does for Codex. It speaks
+Pi's own JSON-lines RPC mode instead: `src/bridge/pi-rpc.ts` owns the child process and the
+request/response frames, `src/bridge/pi.ts` owns threads, events and settlement. Details below are
+taken from the Pi 1.7.0 CLI (`pi --mode rpc`) and the docs in `~/.pi-bolt/…/docs/rpc.md`.
+
+**Starting a task.** The Tools tab has a Pi card: a working directory, a model from
+`remodex/pi/models`, and a thinking level (`off`…`max`). "Start Pi task" sends
+`thread/start { runtimeProvider: "pi", cwd, model, effort }`, and the bridge answers with a
+`pi:<session>` row that lands in the same Tasks list as Codex and OpenCode tasks.
+
+**One child per thread.** The first request on a thread runs
+`pi --mode rpc --session-id <session> --name <title> [--model <modelId> --provider <provider>]` in
+that thread's checkout. Every request carries an `id` and settles from the matching
+`{"type":"response"}` frame, so a timeout, a dead child and Pi's own `{code, message}` errors all
+reach the phone as `PiError` instead of a hang.
+
+**Event mapping.** Pi's event stream is translated into the same notifications Codex produces:
+
+| Pi event | Phone notification |
+| --- | --- |
+| `agent_start`, `turn_start`, `message_start` | `thread/status/changed { type: "active" }` |
+| `message_update` → `text_start` / `text_delta` / `text_end` | `item/started`, `item/agentMessage/delta`, `item/completed` |
+| `message_update` → `thinking_*` | `item/reasoning/textDelta` |
+| `tool_execution_start` | `item/started` — `commandExecution` for shell tools, `fileChange` for edits, `toolCall` otherwise |
+| `tool_execution_end` | `item/<kind>/outputDelta` and `item/completed` with the output, `exitCode` and `isError` |
+| `turn_end` | `thread/tokenUsage/updated` |
+| `agent_settled` | `turn/completed`, `turn/failed` or aborted |
+
+**When a turn ends.** `agent_end` is not the end of a request — retries, context-overflow
+recovery, compaction, steering and queued follow-ups can all follow it. The turn closes on
+`agent_settled`. A run whose `stopReason` is `error` settles as `turn/failed` carrying Pi's
+`errorMessage` (so alerts and APNs say what broke), and a retry that then succeeds clears the
+failure. `prompt` answering `disposition: "handled"` means an extension consumed the message, so
+no run will start: the turn closes immediately instead of spinning as active forever.
+
+**Threads and history.** Pi knows its sessions only by id, so the bridge keeps what it showed the
+phone — cwd, title, model, thinking level — in `pi-threads.json` (newest 100). `thread/list` merges
+those rows with Codex rows by `updatedAt`, and `thread/read` rebuilds turns from Pi's own
+`get_messages`. Sessions themselves stay in `~/.pi/agent/sessions`, which is what makes
+`--session-id` resumable across bridge restarts.
+
+**Limits.** A Pi extension that raises a dialog (`select`, `confirm`, `input`, `editor`) gets a
+cancellation and a diagnostics line: the phone has no dialog surface, and a pending dialog would
+block the run. Idle children are reaped once more than four threads are open; a streaming channel
+is never reaped.
+
+**Requirements.** The `pi` CLI on `PATH` on the Mac, and `pi` listed under
+`capabilities.process.execute` in `nsh.json`. Without the binary, `thread/start` and
+`remodex/pi/models` answer `pi_unavailable` naming the directory they tried.
+
 ## Verification performed
 
 | Check | Command | Result |
@@ -104,7 +162,8 @@ Everything the original bridge exposes is either implemented here or listed belo
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
 | nsh test suite | `nsh test` | 475 passed / 0 failed, 53 files (repeated clean runs) |
 | Bridge test files | `ls tests/bridge-*.test.ts` | activity projection + delivery, checkpoints, revert, handoff guard, thread meta, threads, workspace, router, session |
-| nsh bundle | `nsh build` | 685 KB JS + 1.8 MB bytecode |
+| Pi runtime | `nsh test tests/pi.test.ts tests/pi-rpc.test.ts tests/phone-pi.test.ts` | 30 passed: launch plan, JSON-lines framing, request settling, dialog cancellation, event→item mapping, settlement on `agent_settled`, failure and exit-code reporting, history, store cap, idle-child reaping |
+| nsh bundle | `nsh build` | 738 KB JS + 1.9 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |
 | Rust relay | `cargo test` in `relay-server` | 20 passed (4 lib + 16 wire) |
 | Live activity pushes | `nsh test tests/bridge-activity.test.ts tests/phone-activity.test.ts` | 15 passed: projection, coalescing at 225 ms, urgent flush, revision gaps, resubscribe, badges |
@@ -191,7 +250,7 @@ nsh run                 # desktop window (macOS AppKit)
 nsh run --target ios    # iOS Simulator host (verified: builds + connects)
 nsh run --target web
 
-nsh test                # 445 tests, headless, no capabilities needed
+nsh test                # 475 tests, headless, no capabilities needed
 (cd ext/remodex-native && cargo test)   # 10 Rust tests for the wire core
 (cd relay-server && cargo test)         # 20 Rust tests for the relay + push service
 cargo run --manifest-path relay-server/Cargo.toml   # REMODEX_RELAY_BIND=0.0.0.0:8787
