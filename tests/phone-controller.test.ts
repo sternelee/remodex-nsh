@@ -36,7 +36,7 @@ async function waitFor(check: () => boolean, timeoutMs = 3_000): Promise<void> {
   }
 }
 
-async function rig() {
+async function rig(options: { commitThreadSettings?: (threadId: string, params: Record<string, unknown>) => Promise<unknown> } = {}) {
   const relay = createMemoryRelay();
   const mac = await generateDeviceIdentity("dev_mac_controller");
   const codex = fakeCodex();
@@ -48,6 +48,7 @@ async function rig() {
     connector: relay.connector,
     codex: codex.io,
     account: { readStatus: async () => ({ status: "authenticated", email: "dev@example.com" }) },
+    commitThreadSettings: options.commitThreadSettings as never,
   });
   bridge.start();
   const store = createMemoryProfileStore();
@@ -323,6 +324,53 @@ test("archiving, renaming and forking run through the bridge", async () => {
   const forked = await forking;
   expect(forked.threadId).toBe("thread_fork");
   expect(forked.title).toBe("Release notes (fork)");
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("a permission change walks the spellings until the Mac accepts one", async () => {
+  const seen: Array<Record<string, unknown>> = [];
+  // Stands in for a Mac that knows `approvalPolicy` but not `approvalsReviewer`.
+  let rejectReviewer = true;
+  let staleThread = false;
+  const { bridge, controller, codex } = await rig({
+    commitThreadSettings: async (_threadId, params) => {
+      seen.push(params);
+      if (staleThread) throw new Error("thread not found");
+      if (rejectReviewer && params.approvalsReviewer) throw new Error("unknown field `approvalsReviewer`");
+      return { runtimeSettings: params };
+    },
+  });
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  const tasks = controller.listThreads();
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { data: [] } });
+  await tasks;
+
+  expect(await controller.setAccessMode("thread_a", "full-access")).toBe("full-access");
+  expect(controller.accessMode("thread_a")).toBe("full-access");
+  // First attempt sends the modern spelling; the rejected one drops the reviewer.
+  expect(seen[0]?.approvalPolicy).toBe("never");
+  expect(seen[0]?.sandbox).toBe("danger-full-access");
+  expect(seen[0]?.approvalsReviewer).toBe("user");
+  // The retry dropped the field the Mac did not know.
+  expect(seen[1]?.sandbox).toBe("danger-full-access");
+  expect(seen[1]?.approvalsReviewer).toBe(undefined);
+
+  // "thread not found" is not a field problem, so the ladder stops there.
+  staleThread = true;
+  const before = seen.length;
+  let staleError = "";
+  try {
+    await controller.setAccessMode("thread_a", "on-request");
+  } catch (error) {
+    staleError = error instanceof Error ? error.message : String(error);
+  }
+  expect(staleError).toBe("thread not found");
+  expect(seen.length).toBe(before + 1);
+  // The Mac never accepted the change, so the stored mode is unchanged.
+  expect(controller.accessMode("thread_a")).toBe("full-access");
 
   controller.stop();
   bridge.stop();

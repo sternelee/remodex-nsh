@@ -112,6 +112,8 @@ test("phone tasks screen lists the preview tasks and its prompt box", async () =
   // The composer's runtime switches mirror the iPhone app's composer.
   expect(app.texts()).toContain("Fast mode");
   expect(app.texts()).toContain("Plan mode");
+  // The permission picker is a Select, so its rows live in the picker overlay;
+  // `tests/phone-controller.test.ts` covers the request it sends.
   // Row and task actions the iPhone sidebar offers.
   expect(app.texts()).toContain("Fork");
   expect(app.texts()).toContain("Archive");

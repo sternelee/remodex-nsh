@@ -139,6 +139,8 @@ export function previewPhoneController(): PhoneUiController {
     turnOptions: () => defaultPhoneTurnOptions(),
     setTurnOptions: () => defaultPhoneTurnOptions(),
     applyThreadRuntimeSettings: () => defaultPhoneTurnOptions(),
+    accessMode: () => "on-request" as const,
+    setAccessMode: async (_threadId, mode) => mode,
     archiveThread: async () => undefined,
     renameThread: async (_threadId, name) => name.trim(),
     forkThread: async () => ({ threadId: "preview-thread-fork", title: "Fork of a preview task" }),

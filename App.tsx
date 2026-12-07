@@ -23,6 +23,7 @@ import {
   reconcileEffort,
 } from "./src/ui/phone-models";
 import type { PhoneModelOption } from "./src/ui/phone-models";
+import { ACCESS_MODE_OPTIONS, accessModeLabel, type PhoneAccessMode } from "./src/ui/phone-access";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
 import {
@@ -60,6 +61,8 @@ const MODEL_ITEMS = [
   { value: "gpt-5.1-codex", title: "gpt-5.1-codex" },
   { value: "gpt-5.1-codex-mini", title: "gpt-5.1-codex-mini" },
 ];
+
+const ACCESS_ITEMS = ACCESS_MODE_OPTIONS.map((option) => ({ value: option.value, title: option.label }));
 
 const EFFORT_ITEMS = [
   { value: "low", title: "low" },
@@ -240,6 +243,8 @@ function App() {
   // The Mac's live `model/list`; empty until the first task opens, so the
   // picker falls back to the built-in list until the catalog arrives.
   const phoneModels = signal<PhoneModelOption[]>([]);
+  // Runtime permissions travel with the task, so the picker follows the open one.
+  const phoneAccess = signal<PhoneAccessMode>("on-request");
   const phoneRename = signal("");
   const phoneGoal = signal("");
   const phonePrompt = signal("");
@@ -677,6 +682,7 @@ function App() {
     phonePlanMode.set(options.collaborationMode === "plan");
     if (options.model) phoneModel.set(options.model);
     phoneEffort.set(options.effort);
+    phoneAccess.set(active.accessMode(threadId));
   }
 
   async function openPhoneThread(thread: { id: string; title?: string | null }): Promise<void> {
@@ -853,6 +859,31 @@ function App() {
     phoneFastMode.set(!phoneFastMode());
     rememberPhoneTurnOptions(threadId);
     phoneNotice.set(phoneFastMode() ? "Fast mode on: this task asks Codex for priority." : "Fast mode off.");
+  }
+
+  async function selectPhoneAccess(threadId: string, mode: PhoneAccessMode): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    const previous = phoneAccess();
+    phoneAccess.set(mode);
+    busy.set(true);
+    try {
+      const stored = await active.setAccessMode(threadId, mode);
+      phoneAccess.set(stored);
+      phoneNotice.set(`Access: ${accessModeLabel(stored)}.`);
+    } catch (error) {
+      // The Mac refused every spelling, so the picker goes back to what it knows.
+      phoneAccess.set(previous);
+      phoneNotice.set(
+        mode === "auto-review"
+          ? "Approve for me needs a newer Codex on the Mac. Update Codex and retry."
+          : error instanceof Error
+            ? error.message
+            : String(error),
+      );
+    } finally {
+      busy.set(false);
+    }
   }
 
   function togglePhonePlanMode(threadId: string): void {
@@ -1694,6 +1725,14 @@ function App() {
                       onChange={(event: { value: string | null }) => phoneEffort.set(event.value ?? "")}
                     />
                   </View>
+                  <Select
+                    items={ACCESS_ITEMS}
+                    value={phoneAccess()}
+                    placeholder="access"
+                    onChange={(event: { value: string | null }) =>
+                      void selectPhoneAccess(selected.id, (event.value ?? "on-request") as PhoneAccessMode)
+                    }
+                  />
                   <View class="flex-row gap-2">
                     <Editor
                       value={phoneGoal()}

@@ -13,6 +13,12 @@ import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "..
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { normalizeModelList, type PhoneModelOption } from "./phone-models";
+import {
+  accessModeAttempts,
+  accessModeFromSettings,
+  namesField,
+  type PhoneAccessMode,
+} from "./phone-access";
 import { asTrimmedString, firstString, isJsonObject, type JsonObject } from "../core/json";
 import {
   accountRows,
@@ -99,6 +105,13 @@ export interface PhoneUiController {
   ): Promise<string | null>;
   /** Fast/plan/model/effort the next `turn/start` from this phone carries. */
   turnOptions(threadId: string): PhoneTurnOptions;
+  /** The runtime permission mode the Mac will use for this task. */
+  accessMode(threadId: string): PhoneAccessMode;
+  /**
+   * Sends a permission change to the Mac, retrying the older parameter
+   * spellings when the Mac rejects a field it does not know.
+   */
+  setAccessMode(threadId: string, mode: PhoneAccessMode): Promise<PhoneAccessMode>;
   /** Merges a subset of the turn options and returns the whole set. */
   setTurnOptions(threadId: string, patch: Partial<PhoneTurnOptions>): PhoneTurnOptions;
   /**
@@ -186,6 +199,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   const models = new Map<string, ThreadModel>();
   const queued = new Map<string, string[]>();
   const turnOptionsByThread = new Map<string, PhoneTurnOptions>();
+  const accessModeByThread = new Map<string, PhoneAccessMode>();
   // `model/list` runs once per connection; the catalog changes with the account,
   // not with the task, and the picker can force a refresh.
   let modelCatalog: PhoneModelOption[] = [];
@@ -202,6 +216,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   }
   function turnOptionsFor(threadId: string): PhoneTurnOptions {
     return { ...(turnOptionsByThread.get(threadId) ?? defaultPhoneTurnOptions()) };
+  }
+
+  function accessModeFor(threadId: string): PhoneAccessMode {
+    return accessModeByThread.get(threadId) ?? "on-request";
   }
 
   /**
@@ -497,6 +515,32 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         params.collaborationMode = settings.collaborationMode;
       }
       return (await current.rpc.request("thread/settings/update", params)) as JsonValue;
+    },
+    accessMode: (threadId) => accessModeFor(threadId),
+    setAccessMode: async (threadId, mode) => {
+      const current = requireSession("Updating the task permissions");
+      const attempts = accessModeAttempts(mode);
+      let lastError: unknown = null;
+      for (const attempt of attempts) {
+        try {
+          await current.rpc.request("thread/settings/update", {
+            threadId,
+            ...attempt,
+          } as unknown as JsonValue);
+          accessModeByThread.set(threadId, mode);
+          return mode;
+        } catch (error) {
+          lastError = error;
+          // Only a rejected *field* is worth another spelling; a stale thread id
+          // or a transport failure would fail the same way again.
+          const retry =
+            namesField(error, "sandbox") ||
+            namesField(error, "approvalPolicy") ||
+            namesField(error, "approvalsReviewer");
+          if (!retry) throw error;
+        }
+      }
+      throw lastError instanceof Error ? lastError : new Error("The Mac refused every permission spelling.");
     },
     archiveThread: async (threadId, archived) => {
       const current = requireSession(archived ? "Archiving the task" : "Restoring the task");
