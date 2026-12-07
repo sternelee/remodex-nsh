@@ -18,6 +18,7 @@ import {
   phoneStatusLine,
   phoneTaskGroups,
 } from "./src/ui/phone-views";
+import { activityBadge } from "./src/ui/phone-activity";
 import type { PhoneMessageRow, PhonePlanRow } from "./src/ui/phone-views";
 import {
   effortChoices,
@@ -281,6 +282,8 @@ function App() {
   });
   const phonePaste = signal("");
   const phoneThreads = signal<ThreadSummary[]>([]);
+  /** Rows this phone already follows, so follows can be dropped when they scroll off. */
+  let previouslyFollowed = new Set<string>();
   const phoneSelected = signal<{
     id: string;
     title: string;
@@ -615,7 +618,9 @@ function App() {
     if (!active) return;
     if (!force && active.snapshot().state !== "encrypted") return;
     try {
-      phoneThreads.set(await active.listThreads());
+      const threads = await active.listThreads();
+      phoneThreads.set(threads);
+      void syncPhoneActivity(threads);
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     }
@@ -632,6 +637,35 @@ function App() {
       phoneAccountRows.set(accountRows(null).map((row) => ({ ...row, mono: false, tone: "neutral" as const })));
     }
     await refreshPhoneUsage();
+  }
+
+  /** Live activity word for one row, mirrored from the bridge's pushes. */
+  function phoneActivityLabel(threadId: string): string | null {
+    const active = phone();
+    if (!active) return null;
+    return activityBadge(active.activity(threadId));
+  }
+
+  /**
+   * Follows every task the list shows so the bridge only pushes activity for
+   * rows this phone can actually see.
+   */
+  async function syncPhoneActivity(threads: ThreadSummary[]): Promise<void> {
+    const active = phone();
+    if (!active || active.snapshot().state !== "encrypted") return;
+    const wanted = new Set(threads.map((thread) => thread.id));
+    for (const threadId of wanted) {
+      try {
+        await active.followActivity(threadId);
+      } catch {
+        // A task that vanished mid-listing stops reporting; the next refresh fixes it.
+      }
+    }
+    for (const threadId of previouslyFollowed) {
+      if (wanted.has(threadId)) continue;
+      await active.unfollowActivity(threadId);
+    }
+    previouslyFollowed = wanted;
   }
 
   /** The status sheet's usage rows, read through the Mac bridge. */
@@ -2036,7 +2070,7 @@ function App() {
                 placeholder="Search tasks…"
                 onChange={(event: { value: string }) => phoneSearch.set(event.value)}
               />
-              {phoneTaskGroups(phoneThreads(), phoneSearch()).map((group) => (
+              {phoneTaskGroups(phoneThreads(), phoneSearch(), phoneActivityLabel).map((group) => (
                 <View class="gap-1">
                   <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{group.label}</Text>
                   {group.rows.map((thread) => (
@@ -2050,6 +2084,9 @@ function App() {
                         <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
                         {thread.sourceLabel ? (
                           <Text class="text-[10px] text-muted-foreground">{thread.sourceLabel}</Text>
+                        ) : null}
+                        {thread.activityLabel ? (
+                          <Text class="text-[10px] text-primary">{thread.activityLabel}</Text>
                         ) : null}
                       </View>
                       <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>

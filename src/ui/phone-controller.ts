@@ -13,6 +13,7 @@ import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "..
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
+import { createActivityMirror, type PhoneActivityEntry } from "./phone-activity";
 import { filePreviewFrom, type PhoneFilePreview } from "./phone-file-preview";
 import {
   IMAGE_PREVIEW_MAX_PIXEL_DIMENSION,
@@ -160,6 +161,14 @@ export interface PhoneUiController {
   forkThread(threadId: string): Promise<{ threadId: string | null; title: string | null }>;
   /** `thread/compact/start`: the app-server compacts this task's context. */
   compactThread(threadId: string): Promise<void>;
+  /**
+   * Follows a task so the bridge pushes bounded activity frames for it, and the
+   * rows can say "running / needs approval" without re-reading a timeline.
+   */
+  followActivity(threadId: string): Promise<void>;
+  unfollowActivity(threadId: string): Promise<void>;
+  /** What the last pushed frame says about a task, or null when it is quiet. */
+  activity(threadId: string): PhoneActivityEntry | null;
   /** Notifications received from the Mac while connected. */
   notificationFeed(): Array<{ method: string; summary: string }>;
   openThreadModel(threadId: string): ThreadModel | null;
@@ -365,6 +374,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let planSupport: boolean | null = null;
   const accountAlerts: string[] = [];
   const replacedThreads = new Set<string>();
+  // Activity frames are per-follow and bounded, so a long task list stays cheap.
+  const activityMirror = createActivityMirror();
+  const followedThreads = new Set<string>();
   // Retry tokens live only as long as this session does; a reconnect invalidates
   // every one of them, which is why they are never persisted.
   const guardianTokens = new GuardianRetryTokens();
@@ -376,6 +388,20 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // updates; both land in the same merged set.
   let rateLimits: PhoneRateLimitBucket[] = [];
   const pendingHandlers: Array<() => void> = [];
+  /** Re-subscribes every followed thread after a gap or a reconnect. */
+  async function resyncActivity(): Promise<void> {
+    const live = session;
+    if (!live || snapshot.state !== "encrypted") return;
+    activityMirror.reset();
+    for (const threadId of followedThreads) {
+      try {
+        await live.rpc.request("remodex/activity/subscribe", { threadId } as unknown as JsonValue);
+      } catch {
+        // A task the Mac has since forgotten simply stops reporting.
+      }
+    }
+  }
+
   function getModel(threadId: string): ThreadModel {
     const existing = models.get(threadId);
     if (existing) return existing;
@@ -488,6 +514,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       accountVersion += 1;
     }
     if (method === "account/updated") accountVersion += 1;
+    if (method === "remodex/activity/updated") {
+      // Either an incremental frame or the snapshot that answers a resubscribe.
+      const result = activityMirror.ingest(params);
+      if (result.resync) void resyncActivity();
+    }
     if (method === "account/rateLimits/updated") {
       const buckets = rateLimitBucketsFromMessage(params);
       if (buckets.length > 0) rateLimits = mergeRateLimitBuckets(rateLimits, buckets);
@@ -993,6 +1024,31 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       // state arrives as `turn/started` like any other turn.
       await current.rpc.request("thread/compact/start", { threadId } as unknown as JsonValue);
     },
+    followActivity: async (threadId: string) => {
+      const target = String(threadId ?? "").trim();
+      if (!target || followedThreads.has(target)) return;
+      const current = requireSession("Following the task");
+      followedThreads.add(target);
+      try {
+        await current.rpc.request("remodex/activity/subscribe", { threadId: target } as unknown as JsonValue);
+      } catch (error) {
+        followedThreads.delete(target);
+        throw error;
+      }
+    },
+    unfollowActivity: async (threadId: string) => {
+      const target = String(threadId ?? "").trim();
+      if (!target || !followedThreads.delete(target)) return;
+      activityMirror.forget(target);
+      const current = session;
+      if (!current) return;
+      try {
+        await current.rpc.request("remodex/activity/unsubscribe", { threadId: target } as unknown as JsonValue);
+      } catch {
+        // The Mac dropping the follow is enough; a stale follow is harmless.
+      }
+    },
+    activity: (threadId: string) => activityMirror.entry(threadId),
     renameThread: async (threadId, name) => {
       const trimmed = name.trim();
       if (!trimmed) throw new Error("A task name is required.");

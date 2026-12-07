@@ -12,6 +12,7 @@ import { homedir } from "os";
 
 import { createLiveMirror } from "./live-mirror";
 import { createAccountActions, createThreadHandler, createThreadOperations } from "./threads";
+import { createActivityFollowList } from "./activity";
 import { TERMINAL_OUTPUT_METHOD, createTerminalHandler, createTerminalOperations } from "./terminal";
 import { createLaunchAgentOperations } from "./launch-agent";
 
@@ -994,7 +995,11 @@ export async function startDesktopBridge(options: {
     if (!refs.session) return Promise.reject(new Error("The bridge is still starting."));
     return refs.session.codexRequest(method, params, requestOptions);
   };
+  // One follow list shared by the handler (which answers subscribe) and the
+  // session (which decides who receives activity pushes).
+  const activityFollowers = createActivityFollowList();
   const threadHandler = createThreadHandler({
+    activityFollowers,
     threads: createThreadOperations({ request: threadRequest }),
     accountAction: createAccountActions({
       request: threadRequest,
@@ -1056,6 +1061,7 @@ export async function startDesktopBridge(options: {
 
   const session = createBridgeSession({
     sessionId: settings.sessionId,
+    activityFollowers,
     relayUrl: settings.relayUrl,
     displayName: settings.displayName,
     identity,

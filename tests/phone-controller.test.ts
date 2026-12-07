@@ -1,6 +1,7 @@
 // Controller-level tests for the phone role: pairing, task list, prompts,
 // and the persisted trust record.
 
+import { activityBadge } from "../src/ui/phone-activity";
 import { expect, test } from "nsh/test";
 import { createBridgeSession } from "../src/bridge/session";
 import type { BridgeHandler } from "../src/bridge/router";
@@ -280,6 +281,65 @@ test("the model catalog comes from the Mac once and can be forced", async () => 
   const refresh = codex.lastRequest();
   codex.deliver({ jsonrpc: "2.0", id: refresh.id, result: { data: [{ model: "gpt-6" }] } });
   expect((await forced).map((model) => model.id)).toEqual(["gpt-6"]);
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("following a task subscribes once and mirrors the pushed activity", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const follow = controller.followActivity("thread_a");
+  await waitFor(() => codex.sent.length > 0);
+  const subscribe = codex.lastRequest();
+  expect(subscribe.method).toBe("remodex/activity/subscribe");
+  expect(subscribe.params).toEqual({ threadId: "thread_a" });
+  codex.deliver({ jsonrpc: "2.0", id: subscribe.id, result: { subscribed: true, threadId: "thread_a", schemaVersion: 1 } });
+  await follow;
+
+  // A second follow of the same task is a no-op: the phone asks once.
+  const asked = codex.sent.length;
+  await controller.followActivity("thread_a");
+  expect(codex.sent.length).toBe(asked);
+
+  // The pushed frame reaches the row straight away.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "remodex/activity/updated",
+    params: {
+      schemaVersion: 1,
+      epoch: "e-1",
+      baseRevision: 0,
+      revision: 1,
+      upserts: [{ threadId: "thread_a", runtime: "active", activeTurnIds: ["turn-1"], freshness: "current" }],
+      removedThreadIds: [],
+    },
+  });
+  await waitFor(() => controller.activity("thread_a") !== null);
+  expect(controller.activity("thread_a")?.runtime).toBe("active");
+  expect(activityBadge(controller.activity("thread_a"))).toBe("Running");
+
+  // A frame based on a revision the phone never saw forces a resubscribe.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "remodex/activity/updated",
+    params: {
+      schemaVersion: 1,
+      epoch: "e-1",
+      baseRevision: 7,
+      revision: 9,
+      upserts: [{ threadId: "thread_a", runtime: "idle", freshness: "current" }],
+      removedThreadIds: [],
+    },
+  });
+  await waitFor(() => codex.lastRequest().method === "remodex/activity/subscribe");
+  expect(controller.activity("thread_a")?.runtime).toBe("active");
+
+  const unfollow = controller.unfollowActivity("thread_a");
+  await waitFor(() => codex.lastRequest().method === "remodex/activity/unsubscribe");
+  await unfollow;
+  expect(controller.activity("thread_a")).toBe(null);
 
   controller.stop();
   bridge.stop();

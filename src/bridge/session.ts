@@ -32,6 +32,15 @@ import { enrichThreadRows } from "./runtime-settings";
 import { isThreadRowMethod } from "./thread-meta";
 import type { ThreadProvenanceEnricher, WorktreeOriginEnricher } from "./thread-meta";
 import type { ThreadRuntimeSettings } from "./runtime-settings";
+import {
+  ACTIVITY_UPDATED_METHOD,
+  activitySnapshotParams,
+  activityUpdatedParams,
+  createActivityDelivery,
+  createActivityFollowList,
+  createThreadActivityProjector,
+} from "./activity";
+import type { ActivityFollowList, ThreadActivityProjector } from "./activity";
 
 export interface BridgeCodexIo {
   /** Writes a raw JSON-RPC line to the app-server stdin. */
@@ -92,6 +101,10 @@ export interface BridgeSessionOptions {
   /** Reports the compatibility warning text when a phone app update is required. */
   onCompatibilityWarning?: (message: string) => void;
   initializeController?: BridgeInitializeController;
+  /** Projected thread activity; the session owns the projector and its delivery. */
+  activityProjector?: ThreadActivityProjector;
+  /** Threads the phone follows; shared with the handler that answers subscribe. */
+  activityFollowers?: ActivityFollowList;
 }
 
 export interface BridgeSession {
@@ -107,6 +120,10 @@ export interface BridgeSession {
   isEncrypted(): boolean;
   /** Pushes a bridge-originated notification (e.g. runtime settings) to the phone. */
   notifyPhone(method: string, params?: JsonValue): void;
+  /** Bounded activity snapshots for the threads the phone subscribed to. */
+  activity(): ThreadActivityProjector;
+  /** Asks the phone to resync its activity state (after a reconnect). */
+  resyncActivity(): void;
   /** Waits for every queued phone write to be encrypted and relayed. */
   settle(): Promise<void>;
   /**
@@ -166,6 +183,26 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
   // Which method each forwarded request id belongs to, so responses can be
   // enriched (`thread/list` rows carry the stored runtime settings).
   const forwardedMethods = new Map<string, string>();
+
+  // Activity is projected for every observed thread but only pushed for the
+  // ones the phone subscribed to, coalesced so a burst of deltas costs one frame.
+  const activityProjector = options.activityProjector ?? createThreadActivityProjector();
+  const activityFollowers = options.activityFollowers ?? createActivityFollowList();
+  const activityEpoch = randomId(16);
+  const activityDelivery = createActivityDelivery({
+    send: (delta) => {
+      void sendToPhone(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: ACTIVITY_UPDATED_METHOD,
+          params: activityUpdatedParams({ ...delta, upserts: delta.upserts, removedThreadIds: delta.removedThreadIds }, activityEpoch),
+        }),
+      );
+    },
+  });
+  // Following the first thread turns delivery on; the last unfollow turns it off.
+  activityDelivery.setFollows(activityFollowers.ids());
+  activityFollowers.onChange(() => activityDelivery.setFollows(activityFollowers.ids()));
 
   const router = createBridgeRouter({
     bridgeVersion: options.bridgeVersion ?? BRIDGE_VERSION,
@@ -431,6 +468,13 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
       await sendToPhone(fitRelayPayload(JSON.stringify(enriched)));
       return;
     }
+    // Every Codex frame also feeds the bounded activity projection; only the
+    // subscribed threads (and only real changes) turn into a push.
+    try {
+      activityDelivery.ingest(activityProjector.observe(request));
+    } catch {
+      // Projection is a convenience: never lose the frame because of it.
+    }
     await sendToPhone(fitRelayPayload(raw));
   }
 
@@ -464,6 +508,22 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     settle,
     codexRequest,
     sendToPhone,
+    activity: () => activityProjector,
+    activityDelivery,
+    resyncActivity(): void {
+      // The phone missed frames while it was away: replay everything followed.
+      const followed = activityProjector
+        .entries()
+        .filter((entry) => activityFollowers.has(entry.threadId));
+      if (followed.length === 0) return;
+      void sendToPhone(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          method: ACTIVITY_UPDATED_METHOD,
+          params: activitySnapshotParams(followed, activityEpoch, activityDelivery.revision()),
+        }),
+      );
+    },
   notifyPhone(method, params) {
     const envelope: Record<string, unknown> = { jsonrpc: "2.0", method };
     if (params !== undefined) envelope.params = params;

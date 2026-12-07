@@ -7,6 +7,8 @@
 import type { JsonObject, JsonValue } from "../core/json";
 import { asArray, asObject, asTrimmedString, isJsonObject } from "../core/json";
 import type { BridgeHandler, BridgeHandlerContext, BridgeRpcRequest } from "./router";
+import { createActivityFollowList } from "./activity";
+import type { ActivityFollowList } from "./activity";
 import { buildErrorResponse } from "./router";
 
 export const THREAD_LOCAL_METHODS = [
@@ -237,12 +239,16 @@ export interface BridgeSubsystemHandlerOptions {
   wakeDisplay?: () => Promise<void>;
   continueOnDesktop?: (threadId: string) => Promise<JsonValue>;
   activity?: (params: JsonObject) => JsonValue;
+  /** Followed threads, shared with the session so pushes only cover them. */
+  activityFollowers?: ActivityFollowList;
+  /** Answers `remodex/activity/read` with the current snapshot. */
+  activitySnapshot?: (threadId: string) => JsonValue;
 }
 
 /** One handler for the thread/account/activity/desktop families above. */
 export function createThreadHandler(options: BridgeSubsystemHandlerOptions): BridgeHandler {
   /** Threads the phone asked to follow: activity is only pushed for these. */
-  const subscriptions = new Set<string>();
+  const subscriptions = options.activityFollowers ?? createActivityFollowList();
   return (request: BridgeRpcRequest, context: BridgeHandlerContext): boolean => {
     const rawMethod = asTrimmedString(request.method);
     const method = METHOD_ALIASES[rawMethod] ?? rawMethod;
@@ -313,12 +319,18 @@ export function createThreadHandler(options: BridgeSubsystemHandlerOptions): Bri
             });
           }
           subscriptions.add(threadId);
-          return { subscribed: true, threadId };
+          return { subscribed: true, threadId, schemaVersion: 1 };
         }
         if (method === "remodex/activity/unsubscribe") {
           const threadId = asTrimmedString(params.threadId);
-          if (threadId) subscriptions.delete(threadId);
-          return { subscribed: false, threadId };
+          if (threadId) subscriptions.remove(threadId);
+          return { subscribed: false, threadId, schemaVersion: 1 };
+        }
+        if (method === "remodex/activity/read") {
+          const threadId = asTrimmedString(params.threadId) || asTrimmedString(params.thread_id);
+          if (options.activitySnapshot && threadId) return options.activitySnapshot(threadId);
+          if (options.activity) return options.activity(params);
+          return { items: [], cursor: null };
         }
         if (!options.activity) return { items: [], cursor: null };
         return options.activity(params);

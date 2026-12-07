@@ -121,6 +121,8 @@ export interface PhoneTaskRow {
   projectLabel: string;
   /** "Automation" / "PR fix" for rows a desktop automation started. */
   sourceLabel: string | null;
+  /** Live activity from the bridge: "Running", "Needs approval", "Failed"… */
+  activityLabel: string | null;
 }
 
 const AUTOMATION_SOURCE_LABELS: Record<string, string> = {
@@ -136,7 +138,11 @@ function projectLabelFor(thread: ThreadSummary): string {
   return segments[segments.length - 1] ?? groupPath;
 }
 
-export function phoneTaskRows(threads: ThreadSummary[], query = ""): PhoneTaskRow[] {
+export function phoneTaskRows(
+  threads: ThreadSummary[],
+  query = "",
+  activity?: (threadId: string) => string | null,
+): PhoneTaskRow[] {
   const needle = query.trim().toLowerCase();
   return threads
     .filter((thread) => {
@@ -155,6 +161,7 @@ export function phoneTaskRows(threads: ThreadSummary[], query = ""): PhoneTaskRo
       sourceLabel: thread.automationSource
         ? (AUTOMATION_SOURCE_LABELS[thread.automationSource] ?? null)
         : null,
+      activityLabel: activity ? activity(thread.id) : null,
     }));
 }
 
@@ -170,7 +177,11 @@ export interface PhoneTaskGroup {
  * cut from a Codex-managed worktree lands under the checkout it came from, so
  * one repo never shows up as two look-alike projects.
  */
-export function phoneTaskGroups(threads: ThreadSummary[], query = ""): PhoneTaskGroup[] {
+export function phoneTaskGroups(
+  threads: ThreadSummary[],
+  query = "",
+  activity?: (threadId: string) => string | null,
+): PhoneTaskGroup[] {
   const groups = new Map<string, PhoneTaskGroup>();
   const rowIds = new Set(phoneTaskRows(threads, query).map((row) => row.id));
   for (const thread of threads) {
@@ -178,10 +189,10 @@ export function phoneTaskGroups(threads: ThreadSummary[], query = ""): PhoneTask
     const groupPath = threadProjectGroupKey(thread);
     const existing = groups.get(groupPath);
     if (existing) {
-      existing.rows.push(...phoneTaskRows([thread], ""));
+      existing.rows.push(...phoneTaskRows([thread], "", activity));
       continue;
     }
-    const [row] = phoneTaskRows([thread], "");
+    const [row] = phoneTaskRows([thread], "", activity);
     groups.set(groupPath, { groupPath, label: row.projectLabel, rows: [row] });
   }
   return [...groups.values()].sort((lhs, rhs) => lhs.label.localeCompare(rhs.label));
