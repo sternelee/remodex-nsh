@@ -100,6 +100,8 @@ export interface PhoneUiController {
   renameThread(threadId: string, name: string): Promise<string>;
   /** `thread/fork`; returns the new task's id and title when the Mac reports it. */
   forkThread(threadId: string): Promise<{ threadId: string | null; title: string | null }>;
+  /** `thread/compact/start`: the app-server compacts this task's context. */
+  compactThread(threadId: string): Promise<void>;
   /** Notifications received from the Mac while connected. */
   notificationFeed(): Array<{ method: string; summary: string }>;
   openThreadModel(threadId: string): ThreadModel | null;
@@ -593,6 +595,12 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       await current.rpc.request(archived ? "thread/archive" : "thread/unarchive", {
         threadId,
       } as unknown as JsonValue);
+    },
+    compactThread: async (threadId) => {
+      const current = requireSession("Compacting the task");
+      // The app-server answers once the compaction turn is queued; the running
+      // state arrives as `turn/started` like any other turn.
+      await current.rpc.request("thread/compact/start", { threadId } as unknown as JsonValue);
     },
     renameThread: async (threadId, name) => {
       const trimmed = name.trim();

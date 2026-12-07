@@ -146,6 +146,7 @@ export function previewPhoneController(): PhoneUiController {
     archiveThread: async () => undefined,
     renameThread: async (_threadId, name) => name.trim(),
     forkThread: async () => ({ threadId: "preview-thread-fork", title: "Fork of a preview task" }),
+    compactThread: async () => undefined,
     searchThreads: (query, threads) => {
       const needle = query.trim().toLowerCase();
       if (!needle) return threads;

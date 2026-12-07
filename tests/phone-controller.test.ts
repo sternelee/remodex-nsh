@@ -443,6 +443,21 @@ test("archiving, renaming and forking run through the bridge", async () => {
   bridge.stop();
 });
 
+test("compacting a task asks the app-server for a compaction turn", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  const before = codex.sent.length;
+  const pending = controller.compactThread("thread_a");
+  await waitFor(() => codex.sent.length > before);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("thread/compact/start");
+  expect(request.params).toEqual({ threadId: "thread_a" } as never);
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: {} });
+  await pending;
+  controller.stop();
+  bridge.stop();
+});
+
 test("a permission change walks the spellings until the Mac accepts one", async () => {
   const seen: Array<Record<string, unknown>> = [];
   // Stands in for a Mac that knows `approvalPolicy` but not `approvalsReviewer`.

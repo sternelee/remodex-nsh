@@ -78,7 +78,7 @@ test("a running turn refuses the handoff, and a second handoff is refused", asyn
   const calls: string[] = [];
   const loadedThreads = ["th-3"];
   const controller = createDesktopHandoffController({
-    request: async (method, params) => {
+    request: async (method, params): Promise<JsonValue> => {
       calls.push(method);
       if (method === "thread/loaded/list") return { data: loadedThreads };
       if (method === "thread/read") return { thread: { id: params.threadId, status: { type: "active" } } };
@@ -98,7 +98,7 @@ test("a running turn refuses the handoff, and a second handoff is refused", asyn
   // While one handoff runs, another is refused immediately.
   let release: (() => void) | null = null;
   const slow = createDesktopHandoffController({
-    request: async (method, params) => {
+    request: async (method, params): Promise<JsonValue> => {
       if (method === "thread/loaded/list") return { data: [params.threadId] };
       if (method === "thread/read") return { thread: { id: params.threadId, status: { type: "idle" } } };
       return {};
@@ -112,7 +112,7 @@ test("a running turn refuses the handoff, and a second handoff is refused", asyn
   // The fake never reports the thread as released, so this handoff hits the
   // writer deadline; run it against a fake that releases immediately instead.
   const quick = createDesktopHandoffController({
-    request: async (method, params) => {
+    request: async (method, params): Promise<JsonValue> => {
       if (method === "thread/loaded/list") return { data: [] };
       void params;
       return {};
@@ -140,7 +140,7 @@ test("a running turn refuses the handoff, and a second handoff is refused", asyn
 
 test("an unsupported thread/loaded/list asks for a Codex update", async () => {
   const controller = createDesktopHandoffController({
-    request: async () => {
+    request: async (): Promise<JsonValue> => {
       throw Object.assign(new Error("Method not found"), { code: -32601 });
     },
     openDesktop: async () => undefined,
@@ -158,7 +158,7 @@ test("a thread Codex never releases reports the writer failure", async () => {
   let ticks = 0;
   const stuck = ["th-6"];
   const controller = createDesktopHandoffController({
-    request: async (method, params) => {
+    request: async (method, params): Promise<JsonValue> => {
       if (method === "thread/loaded/list") return { data: stuck };
       if (method === "thread/read") return { thread: { id: params.threadId, status: { type: "idle" } } };
       return {};

@@ -990,6 +990,20 @@ function App() {
     }
   }
 
+  async function compactPhoneThread(thread: { id: string; title: string }): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      await active.compactThread(thread.id);
+      phoneNotice.set(`Compacting ${thread.title}.`);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   async function applyPhoneThreadSettings(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -1729,6 +1743,14 @@ function App() {
                   <View class="flex-row gap-2">
                     <ActionButton label="Send to Codex" onPress={() => void sendPhonePrompt()} disabled={busy()} />
                     <ActionButton label="Stop turn" onPress={() => void stopPhoneTurn()} disabled={busy()} />
+                    <ActionButton
+                      label="Compact"
+                      onPress={() => {
+                        const open = phoneSelected();
+                        if (open) void compactPhoneThread({ id: open.id, title: open.title });
+                      }}
+                      disabled={busy()}
+                    />
                   </View>
                   <Editor
                     value={phoneSteer()}
