@@ -37,6 +37,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Subsystems: pets, voice, push, OpenCode, handoff | `src/bridge/pet.ts`, `voice.ts`, `push.ts`, `opencode.ts`, `handoff.ts` | ✅ 19 tests |
 | Composer runtime parity: Fast mode sends `serviceTier: "priority"`, plan mode sends `collaborationMode: { mode: "plan", settings }`, neither appears when both are off | `src/ui/phone-controller.ts`, `src/client/phone-session.ts`, `App.tsx` | ✅ 2 tests (controller + App) |
 | Phone actions: image attachments (`{type:"image", url}`), prompt answers and approvals as JSON-RPC results, queueing that drains on turn end, steer with `expectedTurnId` | `src/ui/phone-controller.ts`, `src/client/phone-session.ts` | ✅ 4 tests |
+| Floating pet companion: draggable over the phone shell, parked inside the window, remembering its spot in `Storage`, and animating the atlas row that matches the open task | `src/ui/pet-view.tsx`, `src/ui/pet-atlas.ts` | ✅ 13 tests |
 | Completion alerts: a turn that settles while another task is open becomes a system notification (no duplicate when the run fails) and counts on the app badge, cleared when that task is opened | `src/ui/phone-alerts.ts`, `App.tsx` | ✅ 8 tests |
 | Bridge tool screen: git status/diff (DiffView)/log, pets, OpenCode models, voice transcription, push registration, shell start/stop, photo-library picker, bridge log | `App.tsx` | ✅ 2 UI tests |
 | Shell on the Mac behind `terminal/start|write|stop|status`, output streamed as `remodex/terminal/output` | `src/bridge/terminal.ts` | ✅ 2 tests |
@@ -50,7 +51,7 @@ iPhone role (nsh, this repo)  ──WSS──▶  relay (Rust)  ──WSS──�
 | Desktop-owned turns mirrored to the phone from rollout JSONL (shared history, no IPC) | `src/bridge/live-mirror.ts`, `src/bridge/history.ts` | ✅ 3 tests |
 | Real host adapters (process/fs/websocket/fetch) with capability detection | `src/bridge/desktop.ts` | built + type-checked |
 
-`nsh check` is clean, `nsh test` is **442 passed / 0 failed** across 50 files, `nsh build` emits a
+`nsh check` is clean, `nsh test` is **445 passed / 0 failed** across 50 files, `nsh build` emits a
 JS + bytecode bundle, `cargo test` covers the Rust core and the relay server, and three harnesses
 prove the moving parts against the original implementation and against each other:
 
@@ -96,7 +97,7 @@ Everything the original bridge exposes is either implemented here or listed belo
 | Check | Command | Result |
 | --- | --- | --- |
 | nsh type check | `nsh check` | clean (Rust crate + TSX + types) |
-| nsh test suite | `nsh test` | 442 passed / 0 failed, 50 files (repeated clean runs) |
+| nsh test suite | `nsh test` | 445 passed / 0 failed, 50 files (repeated clean runs) |
 | Bridge test files | `ls tests/bridge-*.test.ts` | activity projection + delivery, checkpoints, revert, handoff guard, thread meta, threads, workspace, router, session |
 | nsh bundle | `nsh build` | 685 KB JS + 1.8 MB bytecode |
 | Rust wire core | `cargo test` in `ext/remodex-native` | 10 passed, including `wss_poll_returns_while_the_relay_is_idle` (real TLS server, fails if the read timeout is removed) and a `wss` send/echo round trip through the production `Socket` |

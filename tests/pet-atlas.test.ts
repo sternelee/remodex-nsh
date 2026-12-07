@@ -160,3 +160,42 @@ test("pet/list entries keep only drawable sprite sheets", () => {
   expect(petLabel(pets[0])).toBe("Atlas");
   expect(petLabel(null)).toBe("No pet selected");
 });
+
+test("a dragged point stores as a normalized position and comes back", () => {
+  const layout = {
+    containerWidth: 400,
+    containerHeight: 800,
+    petWidth: 64,
+    petHeight: 69,
+    bottomExclusionHeight: 96,
+  };
+  const stored = petNormalizedPosition({ x: 200, y: 400 }, layout);
+  expect(Math.round(stored.normalizedX * 1_000)).toBe(500);
+  expect(Math.round(stored.normalizedY * 1_000)).toBe(500);
+  expect(petPoint(stored, layout)).toEqual({ x: 200, y: 400 });
+});
+
+test("a drag past the edge stores the clamped spot, not the raw one", () => {
+  const layout = {
+    containerWidth: 400,
+    containerHeight: 800,
+    petWidth: 64,
+    petHeight: 69,
+    bottomExclusionHeight: 96,
+  };
+  const stored = petNormalizedPosition({ x: 5, y: 5 }, layout);
+  // 32 points in (half a pet), and 34.5 down (half its height).
+  expect(Math.round(stored.normalizedX * 1_000)).toBe(80);
+  expect(Math.round(stored.normalizedY * 1_000)).toBe(43);
+  expect(petPoint(stored, layout)).toEqual({ x: 32, y: 34.5 });
+});
+
+test("a zero-sized container falls back to the default spot", () => {
+  const stored = petNormalizedPosition({ x: 10, y: 10 }, {
+    containerWidth: 0,
+    containerHeight: 0,
+    petWidth: 64,
+    petHeight: 69,
+  });
+  expect(stored).toEqual(PET_DEFAULT_POSITION);
+});

@@ -5,7 +5,7 @@
 // an approval…). nsh's `<Canvas>` can crop that same cell, so the pet keeps the
 // original art and timing instead of being re-drawn as an approximation.
 
-import { Canvas, Text, View, effect, reduceMotion, signal } from "nsh";
+import { Canvas, PanResponder, Text, View, effect, reduceMotion, safeArea, signal, windowSize } from "nsh";
 import type { JSX } from "nsh/types";
 import {
   PET_CELL_HEIGHT,
@@ -14,8 +14,11 @@ import {
   clampPetPoint,
   petFrameIndexAt,
   petFrameRect,
+  petNormalizedPosition,
   petPhase,
+  petPoint,
   petStatusCaption,
+  type PetLayoutInput,
   type PetPhaseName,
   type PetStatus,
 } from "./pet-atlas";
@@ -111,3 +114,83 @@ function emptyStatus(): PetStatus {
 }
 
 export { PET_DEFAULT_POSITION, clampPetPoint };
+
+export interface PetCompanionProps {
+  dataUrl: string;
+  petName: string;
+  phase: PetPhaseName;
+  status: PetStatus | null;
+  /** Where the pet sits, `0..1` in both axes. */
+  position: { normalizedX: number; normalizedY: number };
+  /** Called as the pet is dragged, so the caller can persist the new spot. */
+  onMove: (position: { normalizedX: number; normalizedY: number }) => void;
+  /** Called when the pet is tapped, to open the task it reacts to. */
+  onPress?: () => void;
+  /** The size it is drawn at; the original uses a third of a cell. */
+  size?: number;
+}
+
+/**
+ * The pet that floats over the app: draggable, parked inside the window, and
+ * still reporting whatever the Mac is doing. Mirrors the original overlay, which
+ * wraps the whole shell and keeps the pet out of the sidebar and the composer.
+ */
+export function PetCompanion(props: PetCompanionProps): JSX.Element {
+  const size = props.size ?? 64;
+  const height = Math.round((size * PET_CELL_HEIGHT) / PET_CELL_WIDTH);
+  const screen = windowSize();
+  const inset = safeArea();
+  const layout = (): PetLayoutInput => ({
+    containerWidth: screen.width,
+    containerHeight: screen.height,
+    petWidth: size,
+    petHeight: height,
+    bottomExclusionHeight: 96,
+  });
+  const start = signal<{ x: number; y: number } | null>(null);
+
+  const responder = PanResponder.create({
+    onStartShouldSetPanResponder: () => false,
+    onMoveShouldSetPanResponder: (_event, gesture) =>
+      Math.abs(gesture.dx) > 4 || Math.abs(gesture.dy) > 4,
+    onPanResponderGrant: () => {
+      start.set(petPoint(props.position, layout()));
+    },
+    onPanResponderMove: (_event, gesture) => {
+      const from = start();
+      if (!from) return;
+      props.onMove(petNormalizedPosition({ x: from.x + gesture.dx, y: from.y + gesture.dy }, layout()));
+    },
+    onPanResponderRelease: () => {
+      start.set(null);
+    },
+    onPanResponderTerminate: () => {
+      start.set(null);
+    },
+  });
+
+  const placed = petPoint(props.position, layout());
+  return (
+    <View
+      {...responder.panHandlers}
+      testID="pet-companion"
+      accessibilityLabel={`Codex pet ${props.petName}`}
+      style={{
+        position: "absolute",
+        left: Math.max(0, placed.x - size / 2),
+        top: Math.max(inset.top, placed.y - height / 2),
+        width: size,
+        height,
+      }}
+      onPress={props.onPress}
+    >
+      <PetCanvas
+        dataUrl={props.dataUrl}
+        phase={props.phase}
+        slowMotion={reduceMotion()}
+        width={size}
+        status={props.status}
+      />
+    </View>
+  );
+}

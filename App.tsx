@@ -2,6 +2,7 @@ import {
   Clipboard,
   Image,
   Notifications,
+  Storage,
   Picker,
   Scroll,
   Text,
@@ -88,13 +89,14 @@ import {
 import {
   PET_DEFAULT_POSITION,
   petLabel,
+  petNormalizedPosition,
   petNeedsSpritesheet,
   petPhaseForStatus,
   petStatusFromActivity,
   type PetCatalogEntry,
   type PetStatus,
 } from "./src/ui/pet-atlas";
-import { PetPane } from "./src/ui/pet-view";
+import { PetCompanion, PetPane } from "./src/ui/pet-view";
 import {
   findModel,
   opencodePickerItems,
@@ -414,6 +416,9 @@ function App() {
   // The Codex pet catalogue and the one on stage.
   const phonePets = signal<PetCatalogEntry[]>([]);
   const phonePetId = signal("");
+  // Where the floating companion sits, restored from storage so it stays put.
+  const petPosition = signal<{ normalizedX: number; normalizedY: number }>(PET_DEFAULT_POSITION);
+  const petCompanion = signal(true);
   // OpenCode: its catalogue, the model a new task starts on, and the checkout.
   const phoneOpencodeModels = signal<OpencodeModelOption[]>([]);
   const phoneOpencodeModelId = signal("");
@@ -1049,6 +1054,25 @@ function App() {
     phoneVoiceResult.set("");
   }
 
+  /** The companion remembers where it was parked, like the desktop app does. */
+  async function restorePetPosition(): Promise<void> {
+    try {
+      const stored = await Storage.getItem("remodex.petPosition");
+      if (!stored) return;
+      const parsed = JSON.parse(stored) as { normalizedX?: unknown; normalizedY?: unknown };
+      if (typeof parsed.normalizedX === "number" && typeof parsed.normalizedY === "number") {
+        petPosition.set({ normalizedX: parsed.normalizedX, normalizedY: parsed.normalizedY });
+      }
+    } catch {
+      // A corrupt entry just means the pet starts at its default spot.
+    }
+  }
+
+  function movePetTo(position: { normalizedX: number; normalizedY: number }): void {
+    petPosition.set(position);
+    void Storage.setItem("remodex.petPosition", JSON.stringify(position)).catch(() => undefined);
+  }
+
   /** `pet/list` stays metadata-only; only the pet on stage pulls its sheet. */
   async function loadPets(): Promise<void> {
     const active = phone();
@@ -1080,6 +1104,13 @@ function App() {
 
   function activePet(): PetCatalogEntry | null {
     return phonePets().find((pet) => pet.id === phonePetId()) ?? null;
+  }
+
+  /** The pet the companion floats: the chosen one, else the first with a sheet. */
+  function petStageEntry(): PetCatalogEntry | null {
+    const chosen = activePet();
+    if (chosen?.spritesheetDataUrl) return chosen;
+    return phonePets().find((pet) => pet.spritesheetDataUrl) ?? null;
   }
 
   /** The pet reacts to whatever the open task is doing, as the Mac reports it. */
@@ -1965,6 +1996,7 @@ function App() {
         void refreshPhoneThreads(true);
       }
       refreshPhone();
+      void restorePetPosition();
       active.onPendingChange(() => refreshPhoneFeed());
       // A turn that settles while the user is looking elsewhere should reach
       // them the way the original app does: a system notification, not a row
@@ -3143,8 +3175,34 @@ function App() {
           {role() === "mac" && screen() === "tools" ? renderTools() : null}
           {role() === "mac" && screen() === "settings" ? renderSettings() : null}
           {role() === "phone" ? renderPhone() : null}
+          {role() === "phone" ? (
+            <View class="flex-row items-center justify-between gap-2">
+              <Text class="text-[11px] text-muted-foreground">
+                {petCompanion() ? "The pet walks around while a task runs." : "The pet is hidden."}
+              </Text>
+              <ActionButton
+                label={petCompanion() ? "Hide pet" : "Show pet"}
+                onPress={() => petCompanion.set(!petCompanion())}
+                disabled={false}
+              />
+            </View>
+          ) : null}
         </View>
       </Scroll>
+      {role() === "phone" && petCompanion() && petStageEntry()?.spritesheetDataUrl ? (
+        <PetCompanion
+          dataUrl={petStageEntry()!.spritesheetDataUrl!}
+          petName={petLabel(petStageEntry())}
+          phase={petPhaseForStatus(petStatus())}
+          status={petStatus()}
+          position={petPosition()}
+          onMove={movePetTo}
+          onPress={() => {
+            const selected = phoneSelected();
+            if (selected) void openPhoneThread({ id: selected.id, title: selected.title });
+          }}
+        />
+      ) : null}
     </View>
   );
 }
