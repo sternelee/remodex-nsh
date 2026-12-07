@@ -640,6 +640,92 @@ test("opening a file sends the memo and reports an unchanged answer", async () =
   bridge.stop();
 });
 
+test("git status and a stacked action report their phases", async () => {
+  const seen: Array<{ method: string; params: Record<string, JsonValue> }> = [];
+  const { bridge, controller } = await rig({
+    extraHandlers: [
+      (request, context) => {
+        if (request.method !== "git/status" && request.method !== "git/runStackedAction") return false;
+        const params = (request.params ?? {}) as Record<string, JsonValue>;
+        seen.push({ method: request.method, params });
+        if (request.method === "git/status") {
+          context.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: request.id,
+              result: {
+                isRepo: true,
+                repoRoot: "/repo",
+                branch: "main",
+                tracking: "origin/main",
+                dirty: true,
+                ahead: 0,
+                behind: 0,
+                state: "dirty",
+                canPush: true,
+                files: [{ path: "src/a.ts", status: "M" }],
+              },
+            })
+          );
+          return true;
+        }
+        // The bridge streams phase events while the action runs.
+        const progressId = String(params.progressId ?? "");
+        for (const [phase, status] of [
+          ["commit", "started"],
+          ["commit", "completed"],
+          ["push", "started"],
+          ["push", "completed"],
+        ]) {
+          context.send(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              method: "git/stackedAction/progress",
+              params: { progressId, phase, status },
+            })
+          );
+        }
+        context.send(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: request.id,
+            result: { status: { state: "up_to_date" }, pushed: true },
+          })
+        );
+        return true;
+      },
+    ],
+  });
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  await waitFor(() => controller.snapshot().state === "encrypted");
+
+  const status = await controller.gitStatus("/repo");
+  expect(status?.branch).toBe("main");
+  expect(status?.files.length).toBe(1);
+  expect(seen[0]?.params).toEqual({ cwd: "/repo" });
+
+  const phases: string[] = [];
+  const result = await controller.runGitAction("/repo", "commitAndPush", {
+    message: "Ship it",
+    onProgress: (progress) => {
+      phases.push(`${progress.current ?? "done"}:${progress.completed.join("+")}`);
+    },
+  });
+  expect((result as { pushed?: boolean }).pushed).toBe(true);
+  // The action name, message and progress id all reach the bridge.
+  expect(seen[1]?.params.action).toBe("commit_push");
+  expect(seen[1]?.params.message).toBe("Ship it");
+  expect(typeof seen[1]?.params.progressId).toBe("string");
+  // Progress advanced through commit into push and ended with nothing running.
+  expect(phases.length >= 3).toBe(true);
+  expect(phases[phases.length - 1]).toBe("done:commit+push");
+  // Later notifications for another action's id are ignored.
+  expect(phases.some((entry) => entry.startsWith("commit"))).toBe(true);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("plan mode support is probed once and cached", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

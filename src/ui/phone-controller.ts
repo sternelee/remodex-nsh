@@ -12,7 +12,21 @@ import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
+import { randomId } from "../core/encoding";
 import { filePreviewFrom, type PhoneFilePreview } from "./phone-file-preview";
+import {
+  applyGitProgress,
+  GIT_STACKED_PROGRESS_METHOD as STACKED_PROGRESS_METHOD,
+  gitAction,
+  gitStatusFrom,
+  parseGitPhase,
+  parseGitPhaseStatus,
+  plannedGitPhases,
+  startGitProgress,
+  type GitProgress,
+  type PhoneGitStatus,
+  type TurnGitActionKind,
+} from "./phone-git";
 import {
   revertPreviewFrom,
   revertResultFrom,
@@ -192,6 +206,23 @@ export interface PhoneUiController {
    * so a false answer is a hint, not a hard block.
    */
   planModeSupported(force?: boolean): Promise<boolean>;
+  /** The repo's git state for a task's folder (`git/status`). */
+  gitStatus(cwd: string): Promise<PhoneGitStatus | null>;
+  /**
+   * Runs one toolbar action. Stacked actions subscribe to
+   * `git/stackedAction/progress` through `onGitProgress` for the duration.
+   */
+  runGitAction(
+    cwd: string,
+    kind: TurnGitActionKind,
+    options?: {
+      message?: string;
+      model?: string;
+      baseBranch?: string;
+      featureBranch?: boolean;
+      onProgress?: (progress: GitProgress) => void;
+    }
+  ): Promise<JsonValue>;
   /** Any bridge method the phone acts on directly (goals, desktop handoff, git, pets). */
   request(method: string, params?: JsonValue): Promise<JsonValue>;
   /** Fires whenever a server request arrives or is answered, so the UI can re-render. */
@@ -358,6 +389,17 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     return { ...next };
   }
 
+  // Extra notification listeners: a running Git action watches its own
+  // progress events without making every consumer see them.
+  let notificationWatchers: Array<(method: string, params: JsonObject) => void> = [];
+
+  function watchNotification(handler: (method: string, params: JsonObject) => void): () => void {
+    notificationWatchers = [...notificationWatchers, handler];
+    return () => {
+      notificationWatchers = notificationWatchers.filter((entry) => entry !== handler);
+    };
+  }
+
   function noteNotification(method: string, params: JsonObject): void {
     const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
     // Archive and delete arrive as notifications, not only as the answer to this
@@ -516,6 +558,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
           ? (envelope.params as JsonObject)
           : {};
       noteNotification(method, params);
+      for (const watcher of [...notificationWatchers]) watcher(method, params);
       // A desktop-side settings change has to reach the composer, not just the
       // feed, so listeners get one publish per notification.
       publish();
@@ -624,6 +667,66 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         forwardPatch,
       } as unknown as JsonValue)) as JsonValue;
       return revertResultFrom(value);
+    },
+    gitStatus: async (cwd: string) => {
+      const current = requireSession("Reading Git status");
+      const value = (await current.rpc.request("git/status", { cwd } as unknown as JsonValue)) as JsonValue;
+      return gitStatusFrom(value);
+    },
+    runGitAction: async (cwd, kind, actionOptions = {}) => {
+      const current = requireSession("Running the Git action");
+      const action = gitAction(kind);
+      const params: Record<string, JsonValue> = { cwd };
+      if (actionOptions.message && actionOptions.message.trim()) params.message = actionOptions.message.trim();
+      if (actionOptions.model && actionOptions.model.trim()) params.model = actionOptions.model.trim();
+      if (actionOptions.baseBranch && actionOptions.baseBranch.trim()) {
+        params.baseBranch = actionOptions.baseBranch.trim();
+      }
+      if (actionOptions.featureBranch) params.featureBranch = true;
+
+      if (action.stacked) {
+        const progressId = randomId(16);
+        params.action = action.stacked;
+        params.progressId = progressId;
+        let progress = startGitProgress(
+          kind,
+          plannedGitPhases(kind, {
+            hasCustomCommitMessage: typeof params.message === "string",
+            featureBranch: actionOptions.featureBranch === true,
+          })
+        );
+        actionOptions.onProgress?.(progress);
+        const unsubscribe = watchNotification((method, notificationParams) => {
+          if (method !== STACKED_PROGRESS_METHOD) return;
+          const id = typeof notificationParams.progressId === "string" ? notificationParams.progressId : "";
+          if (id !== progressId) return;
+          progress = applyGitProgress(
+            progress,
+            parseGitPhase(notificationParams.phase),
+            parseGitPhaseStatus(notificationParams.status)
+          );
+          actionOptions.onProgress?.(progress);
+        });
+        try {
+          return (await current.rpc.request("git/runStackedAction", params as unknown as JsonValue)) as JsonValue;
+        } finally {
+          unsubscribe();
+        }
+      }
+
+      switch (kind) {
+        case "initialize":
+          return (await current.rpc.request("git/init", { cwd } as unknown as JsonValue)) as JsonValue;
+        case "syncNow":
+          return (await current.rpc.request("git/pull", { cwd } as unknown as JsonValue)) as JsonValue;
+        case "discardRuntimeChangesAndSync":
+          return (await current.rpc.request("git/resetToRemote", {
+            cwd,
+            confirm: "discard_runtime_changes",
+          } as unknown as JsonValue)) as JsonValue;
+        default:
+          throw new Error(`${action.title} is not a bridge action.`);
+      }
     },
     planModeSupported: async (force = false) => {
       if (planSupport !== null && !force) return planSupport;

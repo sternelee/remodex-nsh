@@ -24,6 +24,17 @@ import {
 } from "./src/ui/phone-models";
 import type { PhoneModelOption } from "./src/ui/phone-models";
 import {
+  TURN_GIT_ACTIONS,
+  gitAction,
+  gitActionEnabled,
+  gitActionResultSummary,
+  gitPhaseLines,
+  gitStatusSummary,
+  gitSyncLabel,
+  type PhoneGitStatus,
+  type TurnGitActionKind,
+} from "./src/ui/phone-git";
+import {
   previewBody,
   previewFooter,
   previewHeader,
@@ -295,6 +306,9 @@ function App() {
   const phoneToolLines = signal<string[]>([]);
   const phoneGitDiff = signal("");
   const phoneCommitMessage = signal("");
+  const phoneGitState = signal<PhoneGitStatus | null>(null);
+  const phoneGitProgress = signal<string[]>([]);
+  const phoneGitBusy = signal(false);
   const phoneTerminalInput = signal("");
   const phonePushToken = signal("");
   const phonePushEnv = signal("development");
@@ -664,6 +678,58 @@ function App() {
       return;
     }
     await runPhoneMethod("git/commit", { message });
+  }
+
+  /** The repo the open task lives in: the Mac's repo root once known, else its cwd. */
+  function phoneGitCwd(): string {
+    const open = phoneSelected();
+    if (!open) return "";
+    const status = phoneGitState();
+    return status?.repoRoot || modelThreadCwd(open.id) || "";
+  }
+
+  async function refreshPhoneGit(): Promise<void> {
+    const active = phone();
+    const cwd = phoneGitCwd() || modelThreadCwd(phoneSelected()?.id ?? "");
+    if (!active) return;
+    try {
+      const status = await active.gitStatus(cwd);
+      phoneGitState.set(status);
+    } catch (error) {
+      phoneNotice.set(`Git status failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Runs one toolbar action and streams its phase list while it works. */
+  async function runPhoneGitAction(kind: TurnGitActionKind): Promise<void> {
+    const active = requirePhoneLink("Git actions");
+    const open = phoneSelected();
+    if (!active || !open) {
+      if (!open) pushPhoneToolLine("Open a task first — Git actions run in its folder.");
+      return;
+    }
+    const cwd = phoneGitCwd() || modelThreadCwd(open.id);
+    phoneGitBusy.set(true);
+    phoneGitProgress.set([]);
+    try {
+      const result = await active.runGitAction(cwd, kind, {
+        message: phoneCommitMessage().trim() || undefined,
+        onProgress: (progress) => {
+          phoneGitProgress.set(gitPhaseLines(progress).map((line) => `${line.status === "active" ? "▶" : line.status === "completed" ? "✓" : line.status === "skipped" ? "–" : "·"} ${line.title}`));
+        },
+      });
+      pushPhoneToolLine(gitActionResultSummary(kind, result));
+      phoneNotice.set(gitActionResultSummary(kind, result));
+      await refreshPhoneThreads(true);
+      await refreshPhoneGit();
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      pushPhoneToolLine(`${gitAction(kind).title} failed: ${message}`);
+      phoneNotice.set(`${gitAction(kind).title} failed: ${message}`);
+    } finally {
+      phoneGitBusy.set(false);
+      phoneGitProgress.set([]);
+    }
   }
 
   async function writeToPhoneTerminal(): Promise<void> {
@@ -1979,6 +2045,30 @@ function App() {
                       disabled={busy() || !selected.revertDiff.trim()}
                     />
                   </View>
+                  {card("Git", gitStatusSummary(phoneGitState()), (
+                    <View class="gap-2">
+                      <Text class="text-[11px] text-muted-foreground">
+                        {gitSyncLabel(phoneGitState())}
+                      </Text>
+                      <View class="flex-row flex-wrap gap-2">
+                        {TURN_GIT_ACTIONS.map((action) => (
+                          <ActionButton
+                            label={action.title}
+                            onPress={() => void runPhoneGitAction(action.kind)}
+                            disabled={busy() || phoneGitBusy() || !gitActionEnabled(phoneGitState(), action.kind)}
+                          />
+                        ))}
+                      </View>
+                      {phoneGitProgress().length ? (
+                        <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
+                          {phoneGitProgress().map((line) => (
+                            <Text class="text-[11px] text-foreground">{line}</Text>
+                          ))}
+                        </View>
+                      ) : null}
+                      <ActionButton label="Refresh Git status" onPress={() => void refreshPhoneGit()} disabled={busy()} />
+                    </View>
+                  ))}
                   <Editor
                     value={phoneSteer()}
                     language="plaintext"

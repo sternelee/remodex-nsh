@@ -104,6 +104,19 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    gitStatus: async () => ({
+      isRepo: true,
+      repoRoot: "/repo",
+      branch: "main",
+      tracking: "origin/main",
+      dirty: false,
+      ahead: 0,
+      behind: 0,
+      state: "up_to_date" as const,
+      canPush: true,
+      files: [],
+    }),
+    runGitAction: async () => ({ status: { state: "up_to_date" } }),
     readWorkspaceFile: async (path: string) => ({
       path,
       fileName: path.split("/").pop() ?? path,
