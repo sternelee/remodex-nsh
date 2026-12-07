@@ -112,6 +112,43 @@ test("phone tasks screen lists the preview tasks and its prompt box", async () =
   // The composer's runtime switches mirror the iPhone app's composer.
   expect(app.texts()).toContain("Fast mode");
   expect(app.texts()).toContain("Plan mode");
+  // Row and task actions the iPhone sidebar offers.
+  expect(app.texts()).toContain("Fork");
+  expect(app.texts()).toContain("Archive");
+  expect(app.texts()).toContain("Rename");
+});
+
+test("archiving a preview task asks the Mac and clears the open task", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Send to Codex"));
+
+  // The open task carries its own Archive button; the two row buttons come first.
+  await app.press("Archive >> nth=2");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Archived")));
+  expect(app.texts().some((text) => text.includes("Archived"))).toBe(true);
+  // The archived task is no longer the open one, so its composer is gone.
+  await app.waitUntil(() => !app.texts().some((text) => text === "Send to Codex"));
+});
+
+test("renaming without a name asks for one first", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Rename"));
+
+  await app.press("Rename");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("Type the new task name")));
+  expect(app.texts().some((text) => text.includes("Type the new task name"))).toBe(true);
 });
 
 test("plan mode asks for a model before it can be turned on", async () => {

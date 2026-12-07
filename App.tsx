@@ -240,6 +240,7 @@ function App() {
   // The Mac's live `model/list`; empty until the first task opens, so the
   // picker falls back to the built-in list until the catalog arrives.
   const phoneModels = signal<PhoneModelOption[]>([]);
+  const phoneRename = signal("");
   const phoneGoal = signal("");
   const phonePrompt = signal("");
   const phoneImage = signal("");
@@ -866,6 +867,69 @@ function App() {
     phoneNotice.set(phonePlanMode() ? "Plan mode on: the next turn plans before it acts." : "Plan mode off.");
   }
 
+  async function archivePhoneThread(thread: { id: string; title: string }, archived: boolean): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      await active.archiveThread(thread.id, archived);
+      // The Mac owns the archive state, so the list is re-read instead of patched.
+      await refreshPhoneThreads(true);
+      if (phoneSelected()?.id === thread.id) phoneSelected.set(null);
+      phoneNotice.set(
+        archived
+          ? `Archived ${thread.title}. Restore it from the Mac's archived list.`
+          : `Restored ${thread.title}.`
+      );
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function renamePhoneThread(thread: { id: string; title: string }): Promise<void> {
+    const active = phone();
+    const name = phoneRename().trim();
+    if (!active) return;
+    if (!name) {
+      phoneNotice.set("Type the new task name first.");
+      return;
+    }
+    busy.set(true);
+    try {
+      const stored = await active.renameThread(thread.id, name);
+      const selected = phoneSelected();
+      if (selected?.id === thread.id) phoneSelected.set({ ...selected, title: stored });
+      phoneRename.set("");
+      await refreshPhoneThreads(true);
+      phoneNotice.set(`Renamed to ${stored}.`);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function forkPhoneThread(thread: { id: string; title: string }): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      const forked = await active.forkThread(thread.id);
+      await refreshPhoneThreads(true);
+      phoneNotice.set(
+        forked.threadId
+          ? `Forked into ${forked.title ?? forked.threadId}.`
+          : "The Mac did not report the forked task."
+      );
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   async function applyPhoneThreadSettings(): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -1476,6 +1540,18 @@ function App() {
                         ) : null}
                       </View>
                       <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>
+                      <View class="flex-row gap-2">
+                        <ActionButton
+                          label="Fork"
+                          onPress={() => void forkPhoneThread({ id: thread.id, title: thread.title })}
+                          disabled={busy()}
+                        />
+                        <ActionButton
+                          label="Archive"
+                          onPress={() => void archivePhoneThread({ id: thread.id, title: thread.title }, true)}
+                          disabled={busy()}
+                        />
+                      </View>
                     </View>
                   ))}
                 </View>
@@ -1648,6 +1724,30 @@ function App() {
                     <ActionButton label="Apply task settings" onPress={() => void applyPhoneThreadSettings()} disabled={busy()} />
                     <ActionButton label="Set goal" onPress={() => void setPhoneGoal()} disabled={busy()} />
                     <ActionButton label="Continue on desktop" onPress={() => void continueOnDesktop()} disabled={busy()} />
+                  </View>
+                  <Editor
+                    value={phoneRename()}
+                    language="plaintext"
+                    lineNumbers={false}
+                    placeholder="New name for this task…"
+                    onChange={(event: { value: string }) => phoneRename.set(event.value)}
+                  />
+                  <View class="flex-row gap-2">
+                    <ActionButton
+                      label="Rename"
+                      onPress={() => void renamePhoneThread({ id: selected.id, title: selected.title })}
+                      disabled={busy()}
+                    />
+                    <ActionButton
+                      label="Fork"
+                      onPress={() => void forkPhoneThread({ id: selected.id, title: selected.title })}
+                      disabled={busy()}
+                    />
+                    <ActionButton
+                      label="Archive"
+                      onPress={() => void archivePhoneThread({ id: selected.id, title: selected.title }, true)}
+                      disabled={busy()}
+                    />
                   </View>
                 </View>
               ))

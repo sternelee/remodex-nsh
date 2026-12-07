@@ -1,6 +1,8 @@
 // Bridge-owned thread and account actions that the original bridge answered itself
-// (`thread/archive`, `thread/fork`, `thread/generateTitle`, `thread/turns/list`,
-// `account/login/start|cancel|logout`), so the phone does not need app-server internals.
+// (`thread/archive`, `thread/fork`, `thread/generateTitle`, `thread/name/set`,
+// `thread/turns/list`, `account/login/start|cancel|logout`), so the phone does not
+// need app-server internals. The original answered renames from its git handler
+// (`phodex-bridge/src/git-handler.js:96`); the parameter spellings it accepted are kept.
 
 import type { JsonObject, JsonValue } from "../core/json";
 import { asArray, asObject, asTrimmedString, isJsonObject } from "../core/json";
@@ -12,6 +14,7 @@ export const THREAD_LOCAL_METHODS = [
   "thread/unarchive",
   "thread/fork",
   "thread/generateTitle",
+  "thread/name/set",
   "thread/turns/list",
   "thread/search",
   "thread/goal/get",
@@ -69,17 +72,36 @@ export interface ThreadOperations {
   archive(threadId: string, archived: boolean): Promise<JsonValue>;
   fork(threadId: string, options?: { title?: string }): Promise<JsonValue>;
   generateTitle(threadId: string): Promise<JsonValue>;
+  rename(threadId: string, name: string): Promise<JsonValue>;
   listTurns(threadId: string, options?: { limit?: number; cursor?: string }): Promise<JsonValue>;
   search(query: string, threads: JsonValue[]): JsonValue;
   goal(threadId: string, action: "read" | "set" | "clear", value?: JsonValue): Promise<JsonValue>;
 }
 
+/** The original accepted four spellings of a thread id (`git-handler.js:161`). */
 function requireThreadId(params: JsonObject): string {
-  const threadId = asTrimmedString(params.threadId) || asTrimmedString(params.thread_id);
+  const threadId =
+    asTrimmedString(params.threadId) ||
+    asTrimmedString(params.thread_id) ||
+    asTrimmedString(params.conversationId) ||
+    asTrimmedString(params.conversation_id);
   if (!threadId) {
     throw Object.assign(new Error("This request needs a threadId."), { errorCode: "missing_thread_id" });
   }
   return threadId;
+}
+
+/** Thread name spellings the original bridge accepted for `thread/name/set`. */
+function requireThreadName(params: JsonObject): string {
+  const name =
+    asTrimmedString(params.name) ||
+    asTrimmedString(params.threadName) ||
+    asTrimmedString(params.thread_name) ||
+    asTrimmedString(params.title);
+  if (!name) {
+    throw Object.assign(new Error("A thread name is required."), { errorCode: "missing_thread_name" });
+  }
+  return name;
 }
 
 export function createThreadOperations(options: ThreadOperationsOptions): ThreadOperations {
@@ -94,9 +116,17 @@ export function createThreadOperations(options: ThreadOperationsOptions): Thread
       if (forkOptions?.title) params.title = forkOptions.title;
       const result = await options.request("thread/fork", params);
       const record = isJsonObject(result) ? result : {};
+      const forkedRow = asObject(record.thread) ?? record;
       const newThreadId =
-        asTrimmedString(record.threadId) || asTrimmedString(asObject(record.thread)?.id) || null;
-      return { threadId, forkedThreadId: newThreadId, result };
+        asTrimmedString(record.threadId) || asTrimmedString(forkedRow.id) || null;
+      // The phone names the new task in its list before the next refresh arrives.
+      const title = asTrimmedString(forkedRow.title) || asTrimmedString(forkedRow.name) || null;
+      return { threadId, forkedThreadId: newThreadId, title, result };
+    },
+    async rename(threadId: string, name: string): Promise<JsonValue> {
+      const result = await options.request("thread/name/set", { threadId, name });
+      // The original echoed both spellings so either client keyed the row.
+      return { threadId, thread_id: threadId, name, title: name, result };
     },
     async generateTitle(threadId: string): Promise<JsonValue> {
       const result = await options.request("thread/generateTitle", { threadId });
@@ -242,6 +272,8 @@ export function createThreadHandler(options: BridgeSubsystemHandlerOptions): Bri
           });
         case "thread/generateTitle":
           return threads.generateTitle(requireThreadId(params));
+        case "thread/name/set":
+          return threads.rename(requireThreadId(params), requireThreadName(params));
         case "thread/turns/list":
           return threads.listTurns(requireThreadId(params), {
             limit: typeof params.limit === "number" ? params.limit : undefined,

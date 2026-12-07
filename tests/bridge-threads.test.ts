@@ -13,6 +13,7 @@ function recorder() {
     calls.push({ method, params });
     if (method === "thread/fork") return { thread: { id: "thread_new" } };
     if (method === "thread/generateTitle") return { title: "Fix the build" };
+    if (method === "thread/name/set") return { threadId: params.threadId, name: params.name };
     if (method === "thread/turns/list") return { turns: [{ id: "turn_1" }], nextCursor: "cursor_2" };
     if (method === "thread/goal/get") return { goal: { objective: "ship it", status: "active" } };
     if (method === "account/login/start") return { loginId: "login_1", authUrl: "https://auth/secret" };
@@ -60,6 +61,43 @@ test("thread search filters locally and goals read/set/clear", async () => {
   expect(calls.at(-1)?.method).toBe("thread/goal/get");
   const cleared = (await threads.goal("thread_1", "clear")) as { goal: JsonValue };
   expect(cleared.goal).toBe(null);
+});
+
+test("thread rename accepts the spellings the original bridge did", async () => {
+  const { calls, request: call } = recorder();
+  const threads = createThreadOperations({ request: call });
+  const renamed = (await threads.rename("thread_1", "Release notes")) as {
+    threadId: string;
+    name: string;
+    title: string;
+  };
+  expect(renamed.name).toBe("Release notes");
+  expect(renamed.title).toBe("Release notes");
+  expect(calls[0]?.method).toBe("thread/name/set");
+  expect(calls[0]?.params).toEqual({ threadId: "thread_1", name: "Release notes" });
+
+  const sent: string[] = [];
+  const context = {
+    send: (text: string) => {
+      sent.push(text);
+    },
+    now: () => 1,
+    bridgeVersion: "4.0.0",
+    forwardToCodex: () => {},
+    account: {},
+  };
+  const handler = createThreadHandler({ threads });
+  // `conversationId` / `thread_name` are the original bridge's other spellings.
+  expect(
+    handler(request("thread/name/set", { conversationId: "thread_2", thread_name: "Nightly" }), context as never)
+  ).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(JSON.parse(sent[0] ?? "{}").result.name).toBe("Nightly");
+
+  handler(request("thread/name/set", { threadId: "thread_2" }), context as never);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const error = JSON.parse(sent[1] ?? "{}").error;
+  expect(error.data.errorCode).toBe("missing_thread_name");
 });
 
 test("account actions never leak the auth URL to the phone", async () => {

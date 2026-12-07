@@ -148,7 +148,7 @@ code means "someone else owns this session". Send calls made while offline queue
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (286 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (290 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -238,7 +238,7 @@ grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push
 | `src/bridge/launch-agent.ts` | LaunchAgent plist + `install`/`uninstall`/`status` (the `remodex up` equivalent, `launchctl bootstrap gui/<uid>`) |
 | `src/relay/native-connector.ts` | relay socket and HTTPS resolve through the Rust core (`Socket`/`Http`), so the phone role also runs where `websocket`/`fetch` bindings are missing; `Socket::poll(0)` makes each idle read a bounded syscall instead of a blocking wait |
 | `src/bridge/terminal.ts` | shell (`/bin/zsh -i`) behind `terminal/start|write|stop|status`; output is streamed to the phone as `remodex/terminal/output` |
-| `src/bridge/threads.ts` | bridge-owned thread/account/desktop actions: archive, unarchive, fork, generateTitle, turns list, local search, goals, account login/cancel/logout (auth URL never leaves the Mac), activity, desktop preferences and display wake |
+| `src/bridge/threads.ts` | bridge-owned thread/account/desktop actions: archive, unarchive, fork, generateTitle, rename (name/set), turns list, local search, goals, account login/cancel/logout (auth URL never leaves the Mac), activity, desktop preferences and display wake |
 
 ## Rust core (`ext/remodex-native`)
 

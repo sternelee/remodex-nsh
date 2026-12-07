@@ -13,7 +13,7 @@ import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "..
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { normalizeModelList, type PhoneModelOption } from "./phone-models";
-import { asTrimmedString, isJsonObject, type JsonObject } from "../core/json";
+import { asTrimmedString, firstString, isJsonObject, type JsonObject } from "../core/json";
 import {
   accountRows,
   normalizeThreadList,
@@ -78,6 +78,15 @@ export interface PhoneUiController {
   ): Promise<JsonValue>;
   /** Case-insensitive task search over a previously loaded list. */
   searchThreads(query: string, threads: ThreadSummary[]): ThreadSummary[];
+  /**
+   * The sidebar's archive switch. The Mac owns the state, so the row leaves the
+   * loaded list and `refreshThreads` re-reads the truth.
+   */
+  archiveThread(threadId: string, archived: boolean): Promise<void>;
+  /** `thread/name/set`, so a task can be renamed from the phone. */
+  renameThread(threadId: string, name: string): Promise<string>;
+  /** `thread/fork`; returns the new task's id and title when the Mac reports it. */
+  forkThread(threadId: string): Promise<{ threadId: string | null; title: string | null }>;
   /** Notifications received from the Mac while connected. */
   notificationFeed(): Array<{ method: string; summary: string }>;
   openThreadModel(threadId: string): ThreadModel | null;
@@ -488,6 +497,36 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         params.collaborationMode = settings.collaborationMode;
       }
       return (await current.rpc.request("thread/settings/update", params)) as JsonValue;
+    },
+    archiveThread: async (threadId, archived) => {
+      const current = requireSession(archived ? "Archiving the task" : "Restoring the task");
+      await current.rpc.request(archived ? "thread/archive" : "thread/unarchive", {
+        threadId,
+      } as unknown as JsonValue);
+    },
+    renameThread: async (threadId, name) => {
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error("A task name is required.");
+      const current = requireSession("Renaming the task");
+      const value = (await current.rpc.request("thread/name/set", {
+        threadId,
+        name: trimmed,
+      } as unknown as JsonValue)) as JsonValue;
+      // The bridge echoes the stored name; fall back to the one just sent.
+      return firstString(isJsonObject(value) ? value : {}, ["name", "title"]) || trimmed;
+    },
+    forkThread: async (threadId) => {
+      const current = requireSession("Forking the task");
+      const value = (await current.rpc.request("thread/fork", { threadId } as unknown as JsonValue)) as JsonValue;
+      const record = isJsonObject(value) ? value : {};
+      // The bridge answers `{forkedThreadId, title}`; a direct app-server reply
+      // nests the new thread under `thread`.
+      const forked = isJsonObject(record.thread) ? record.thread : {};
+      return {
+        threadId:
+          firstString(record, ["forkedThreadId", "threadId"]) || firstString(forked, ["id"]) || null,
+        title: firstString(record, ["title", "name"]) || firstString(forked, ["title", "name"]) || null,
+      };
     },
     searchThreads: (query, threads) => {
       const needle = query.trim().toLowerCase();

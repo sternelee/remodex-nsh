@@ -275,3 +275,55 @@ test("the model catalog comes from the Mac once and can be forced", async () => 
   controller.stop();
   bridge.stop();
 });
+
+test("archiving, renaming and forking run through the bridge", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  // Warm the channel the way the task list does.
+  const tasks = controller.listThreads();
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { data: [] } });
+  await tasks;
+
+  const archiving = controller.archiveThread("thread_a", true);
+  await waitFor(() => codex.lastRequest().method === "thread/archive");
+  expect((codex.lastRequest().params as { threadId: string }).threadId).toBe("thread_a");
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { archived: true } });
+  await archiving;
+
+  const restoring = controller.archiveThread("thread_a", false);
+  await waitFor(() => codex.lastRequest().method === "thread/unarchive");
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { archived: false } });
+  await restoring;
+
+  const renaming = controller.renameThread("thread_a", "  Release notes  ");
+  await waitFor(() => codex.lastRequest().method === "thread/name/set");
+  const renameParams = codex.lastRequest().params as { threadId: string; name: string };
+  expect(renameParams.name).toBe("Release notes");
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { name: "Release notes" } });
+  expect(await renaming).toBe("Release notes");
+
+  // An empty name never reaches the Mac.
+  let rejected = "";
+  try {
+    await controller.renameThread("thread_a", "   ");
+  } catch (error) {
+    rejected = error instanceof Error ? error.message : String(error);
+  }
+  expect(rejected).toBe("A task name is required.");
+
+  const forking = controller.forkThread("thread_a");
+  await waitFor(() => codex.lastRequest().method === "thread/fork");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { thread: { id: "thread_fork", title: "Release notes (fork)" } },
+  });
+  const forked = await forking;
+  expect(forked.threadId).toBe("thread_fork");
+  expect(forked.title).toBe("Release notes (fork)");
+
+  controller.stop();
+  bridge.stop();
+});
