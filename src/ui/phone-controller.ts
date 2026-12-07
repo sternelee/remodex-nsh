@@ -14,6 +14,13 @@ import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { normalizeModelList, type PhoneModelOption } from "./phone-models";
 import {
+  mergeRateLimitBuckets,
+  rateLimitBucketsFromMessage,
+  visibleRateLimitRows,
+  type PhoneRateLimitBucket,
+  type PhoneRateLimitRow,
+} from "./phone-usage";
+import {
   accessModeAttempts,
   accessModeFromSettings,
   namesField,
@@ -141,6 +148,13 @@ export interface PhoneUiController {
   queuedPrompts(threadId: string): string[];
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
   accountLines(): Promise<Array<{ label: string; value: string }>>;
+  /**
+   * Requests `account/rateLimits/read` and, if the runtime rejects the params
+   * shape, retries with `{}` the way the original app does.
+   */
+  rateLimits(): Promise<PhoneRateLimitRow[]>;
+  /** The rows already received, without another round trip. */
+  lastRateLimits(): PhoneRateLimitRow[];
   onStateChange(handler: (snapshot: PhoneUiSnapshot) => void): void;
   profileRecord(): PhoneProfile;
   stop(): void;
@@ -209,6 +223,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // Last model this phone saw for a task, so plan mode can inherit it.
   const lastModelByThread = new Map<string, string>();
   const feed: Array<{ method: string; summary: string }> = [];
+  // Rate-limit buckets arrive both as a reply to our own read and as realtime
+  // updates; both land in the same merged set.
+  let rateLimits: PhoneRateLimitBucket[] = [];
   const pendingHandlers: Array<() => void> = [];
   function getModel(threadId: string): ThreadModel {
     const existing = models.get(threadId);
@@ -297,6 +314,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     } else if (threadId && method === "thread/unarchived") {
       hiddenThreadIds.delete(threadId);
     }
+    if (method === "account/rateLimits/updated") {
+      const buckets = rateLimitBucketsFromMessage(params);
+      if (buckets.length > 0) rateLimits = mergeRateLimitBuckets(rateLimits, buckets);
+    }
     if (threadId) {
       const model = getModel(threadId);
       model.applyNotification(method, params);
@@ -326,7 +347,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
                       ? "Task restored on the Mac"
                       : method === "remodex/terminal/output"
                         ? (typeof params.data === "string" ? params.data.trimEnd() : "")
-                        : method;
+                        : method === "account/rateLimits/updated"
+                          ? "Usage limits updated"
+                          : method;
     feed.unshift({ method, summary });
     if (feed.length > 50) feed.pop();
     if ((method === "turn/completed" || method === "turn/failed") && threadId) {
@@ -706,6 +729,23 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const current = requireSession("Stopping the turn");
       await current.interruptTurn(threadId, turnId);
     },
+    rateLimits: async () => {
+      const current = requireSession("Reading usage limits");
+      let value: JsonValue;
+      try {
+        // Runtimes disagree on whether params must be null or an object.
+        value = (await current.rpc.request("account/rateLimits/read", null)) as JsonValue;
+      } catch (error) {
+        value = (await current.rpc.request(
+          "account/rateLimits/read",
+          {} as unknown as JsonValue
+        )) as JsonValue;
+      }
+      const buckets = rateLimitBucketsFromMessage(value);
+      if (buckets.length > 0) rateLimits = mergeRateLimitBuckets(rateLimits, buckets);
+      return visibleRateLimitRows(rateLimits);
+    },
+    lastRateLimits: () => visibleRateLimitRows(rateLimits),
     accountLines: async () => {
       const current = requireSession("Reading the account");
       return accountRows((await current.accountStatus()) as JsonValue);

@@ -123,6 +123,11 @@ code means "someone else owns this session". Send calls made while offline queue
 
 ## Phone role (`src/client`)
 
+The composer's pickers mirror the original app: model and effort come from
+`model/list`, Fast rides on `serviceTier`, plan mode rides on `collaborationMode`,
+and the access picker walks both the modern sandbox object and the legacy
+`workspace-write` / `danger-full-access` spellings until the Mac accepts one.
+
 - `phone-session.ts` — resolves the Mac (pasted payload, or `POST /v1/trusted/session/resolve`
   with a signed transcript), connects to the relay as `iphone`, runs `clientHello` →
   `serverHello` (signature verified against the Mac identity key) → `clientAuth` →
@@ -148,7 +153,7 @@ code means "someone else owns this session". Send calls made while offline queue
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (299 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (303 nsh tests + App tests, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -171,6 +176,7 @@ code means "someone else owns this session". Send calls made while offline queue
 | account | `account/status/read`, `getAuthStatus`, `account/login/openOnMac`, `voice/resolveAuth` |
 | models | `model/list` is fetched once per connection (forced on demand) and parsed from every field spelling the bridge has shipped; the composer offers only models this Mac lists, hides Fast for a model without the priority tier, and falls back to a model's own default when a stored effort is not supported |
 | access modes | `src/ui/phone-access.ts` maps the iPhone picker's three modes onto the two parameter generations (`approvalPolicy` + `approvalsReviewer`, `sandbox` + `sandboxPolicy`), and `setAccessMode` walks that ladder like `sendRequestWithSandboxFallback`: a Mac that rejects one field gets the next spelling, while `thread not found` or a transport failure stops the retries |
+| usage limits | `account/rateLimits/read` (retried with `{}` when the runtime rejects `null`), merged with realtime `account/rateLimits/updated` into keyed buckets; `src/ui/phone-usage.ts` decodes keyed, nested, enveloped and flattened payloads and labels each window by duration (`5h`, `Weekly`) |
 | runtime settings | `thread/settings/update` (forwarded, then committed to the store and mirrored as `remodex/runtimeSettings/updated`); every `thread/list` / `thread/read` / `thread/resume` response is walked once so each row carries `runtimeSettings` plus the legacy flat `model` / `reasoningEffort` / `serviceTier` (`priority` reported back as `fast`), exactly as the original bridge attaches it |
 | git | `status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `branchesWithStatus`, `checkout`, `createBranch`, `remoteUrl`, `log`, `stash`, `stashPop`, `resetToRemote`, `generateCommitMessage`, `generatePullRequestDraft`, `createPullRequest`, `runStackedAction` (+ `git/stackedAction/progress` notifications) |
 | worktrees | `createWorktree`, `createManagedWorktree`, `listManagedWorktrees`, `removeWorktree`, `removeWorktreeSafely` (managed root `${homeDir}/.remodex/worktrees`, branch deletion never drops unmerged commits) |

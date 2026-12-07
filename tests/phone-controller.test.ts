@@ -332,6 +332,65 @@ test("a task the Mac archives leaves the list, and its stored settings ride alon
   bridge.stop();
 });
 
+test("usage limits retry the empty-params shape and merge realtime updates", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  let rejectNullParams = true;
+  const seen: Array<{ params: unknown }> = [];
+  // The Mac answers through the real bridge, so this stubs only the runtime side.
+  const pending = controller.rateLimits();
+  await waitFor(() => codex.sent.length > 0);
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    const request = codex.lastRequest();
+    if (request.method !== "account/rateLimits/read") break;
+    seen.push({ params: request.params });
+    if (request.params === null && rejectNullParams) {
+      codex.deliver({
+        jsonrpc: "2.0",
+        id: request.id,
+        error: { code: -32602, message: "Invalid params" },
+      });
+      rejectNullParams = false;
+    } else {
+      codex.deliver({
+        jsonrpc: "2.0",
+        id: request.id,
+        result: {
+          rateLimitsByLimitId: {
+            codex: {
+              limitName: "Codex",
+              primary: { usedPercent: 42, windowDurationMins: 300 },
+              secondary: { usedPercent: 9, windowDurationMins: 10080 },
+            },
+          },
+        },
+      });
+      break;
+    }
+    await waitFor(() => codex.sent.length > seen.length + 1);
+  }
+  const rows = await pending;
+  expect(rows.map((row) => row.label)).toEqual(["5h", "Weekly"]);
+  // The retry used an object, never null again.
+  expect(JSON.stringify(seen[0]?.params)).toBe("null");
+
+  // A realtime notification merges into the same buckets.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "account/rateLimits/updated",
+    params: {
+      rateLimitsByLimitId: { codex: { primary: { usedPercent: 77, windowDurationMins: 300 } } },
+    },
+  });
+  await waitFor(() => controller.lastRateLimits()[0]?.window.usedPercent === 77);
+  // The untouched Weekly window survived the merge.
+  expect(controller.lastRateLimits()[1]?.window.usedPercent).toBe(9);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("archiving, renaming and forking run through the bridge", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

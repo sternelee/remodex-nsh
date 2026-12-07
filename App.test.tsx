@@ -181,6 +181,8 @@ test("phone account screen shows the pairing identity", async () => {
   expect(texts).toContain("This phone");
   expect(texts).toContain("Device");
   expect(texts).toContain("Trusted Mac");
+  // The status sheet's usage section exists even before a Mac answers.
+  expect(texts).toContain("Usage limits");
 });
 
 test("the tools screen exposes git, pets, voice and push actions", async () => {

@@ -168,6 +168,11 @@ export function previewPhoneController(): PhoneUiController {
       return "preview-turn";
     },
     interruptTurn: async () => undefined,
+    rateLimits: async () => [
+      { id: "primary-primary", label: "5h", window: { usedPercent: 42, durationMins: 300, resetsAt: null } },
+      { id: "primary-secondary", label: "Weekly", window: { usedPercent: 18, durationMins: 10080, resetsAt: null } },
+    ],
+    lastRateLimits: () => [],
     accountLines: async () => [
       { label: "ChatGPT", value: linked ? "Signed in" : "Not signed in" },
       { label: "Transport", value: "preview" },

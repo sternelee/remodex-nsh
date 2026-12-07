@@ -24,6 +24,7 @@ import {
 } from "./src/ui/phone-models";
 import type { PhoneModelOption } from "./src/ui/phone-models";
 import { ACCESS_MODE_OPTIONS, accessModeLabel, type PhoneAccessMode } from "./src/ui/phone-access";
+import { rateLimitRowSummary } from "./src/ui/phone-usage";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
 import {
@@ -252,6 +253,7 @@ function App() {
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
   const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
   const phoneAccountRows = signal<DetailRow[]>([]);
+  const phoneUsageRows = signal<DetailRow[]>([]);
   const phoneNotice = signal<string | null>(null);
   const phoneAnswer = signal("");
   const agentStatus = signal<string | null>(null);
@@ -547,6 +549,33 @@ function App() {
       phoneAccountRows.set(rows.map((row) => ({ label: row.label, value: row.value, mono: false, tone: "neutral" as const })));
     } catch {
       phoneAccountRows.set(accountRows(null).map((row) => ({ ...row, mono: false, tone: "neutral" as const })));
+    }
+    await refreshPhoneUsage();
+  }
+
+  /** The status sheet's usage rows, read through the Mac bridge. */
+  async function refreshPhoneUsage(): Promise<void> {
+    const active = phone();
+    if (!active || active.snapshot().state !== "encrypted") return;
+    try {
+      const rows = await active.rateLimits();
+      phoneUsageRows.set(
+        rows.map((row) => ({
+          label: row.label,
+          value: rateLimitRowSummary(row, Date.now()),
+          mono: false,
+          tone: row.window.usedPercent >= 90 ? ("warn" as const) : ("neutral" as const),
+        }))
+      );
+    } catch (error) {
+      phoneUsageRows.set([
+        {
+          label: "Usage",
+          value: error instanceof Error ? error.message : String(error),
+          mono: false,
+          tone: "warn",
+        },
+      ]);
     }
   }
 
@@ -1826,6 +1855,10 @@ function App() {
 
           {card("ChatGPT account", "Read through the Mac bridge, never on the phone.", (
             <DetailList rows={phoneAccountRows()} />
+          ))}
+
+          {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (
+            <DetailList rows={phoneUsageRows()} />
           ))}
 
           <View class="flex-row gap-2">
