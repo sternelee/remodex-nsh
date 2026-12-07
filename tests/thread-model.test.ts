@@ -221,3 +221,48 @@ test("auto approval reviews become their own settled row", () => {
   // A review for another thread is not this model's business.
   expect(model.applyNotification("item/autoApprovalReview", params("approved", { threadId: "t2" }) as never)).toBe(false);
 });
+
+test("the review lifecycle methods and the terminal-interaction update land on one row", () => {
+  const model = createThreadModel("thread_review");
+  model.applySnapshot([], null);
+  const params = {
+    threadId: "thread_review",
+    reviewId: "rev-1",
+    turnId: "turn-1",
+    status: "inProgress",
+    review: { status: "inProgress" },
+    action: { type: "exec", command: ["rm", "-rf", "build"] },
+  };
+  expect(model.applyNotification("item/autoApprovalReview/started", params)).toBe(true);
+  expect(model.applyNotification("item/autoApprovalReview/completed", {
+    ...params,
+    status: "denied",
+    review: { status: "denied" },
+  })).toBe(true);
+  const rows = model.messages().filter((message) => message.kind === "autoApprovalReview");
+  expect(rows.length).toBe(1);
+  expect(rows[0]?.review?.status).toBe("denied");
+  expect(rows[0]?.isStreaming).toBe(false);
+
+  // A late `started` cannot reopen the denied review.
+  model.applyNotification("item/autoApprovalReview/started", params);
+  expect(model.messages().filter((message) => message.kind === "autoApprovalReview")[0]?.review?.status).toBe("denied");
+
+  // `item/commandExecution/terminalInteraction` carries the run's status the way
+  // the runtime writes it: a phase plus the command it belongs to.
+  model.applyNotification("item/started", {
+    threadId: "thread_review",
+    turnId: "turn-1",
+    item: { id: "item-cmd", type: "commandExecution", command: "npm test", status: "inProgress" },
+  });
+  const applied = model.applyNotification("item/commandExecution/terminalInteraction", {
+    threadId: "thread_review",
+    turnId: "turn-1",
+    itemId: "item-cmd",
+    interaction: { kind: "stdin", text: "y" },
+  });
+  expect(applied).toBe(true);
+  const row = model.messages().find((message) => message.itemId === "item-cmd");
+  expect(row?.kind).toBe("commandExecution");
+  expect(row?.text).toContain("npm test");
+});

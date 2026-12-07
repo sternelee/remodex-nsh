@@ -194,6 +194,12 @@ export function threadStatusType(params: JsonObject): string {
 
 type DeltaKind = "chat" | "thinking" | "commandExecution" | "toolActivity" | "fileChange" | "plan";
 
+/** Keystrokes and prompts typed into a running command, as the runtime names them. */
+const TERMINAL_INTERACTION_METHODS = [
+  "item/commandExecution/terminalInteraction",
+  "item/command_execution/terminalInteraction",
+] as const;
+
 const DELTA_METHODS: Record<string, DeltaKind> = {
   "item/agentMessage/delta": "chat",
   "codex/event/agent_message_delta": "chat",
@@ -209,11 +215,14 @@ const DELTA_METHODS: Record<string, DeltaKind> = {
   "item/tool_call/output_delta": "toolActivity",
   "item/commandExecution/outputDelta": "commandExecution",
   "item/command_execution/outputDelta": "commandExecution",
+  "item/commandExecution/terminalInteraction": "commandExecution",
+  "item/command_execution/terminalInteraction": "commandExecution",
 };
 
 /** The delta a streaming notification carries, or `null` when it has none. */
 export function deltaText(params: JsonObject): string | null {
   const event = asObject(params.event);
+  const interaction = asObject(params.interaction);
   const candidates: unknown[] = [
     params.delta,
     params.textDelta,
@@ -225,6 +234,8 @@ export function deltaText(params: JsonObject): string | null {
     event?.text,
     event?.summary,
     event?.part,
+    // A terminal interaction carries the typed text, not a delta.
+    interaction?.text,
   ];
   for (const candidate of candidates) {
     const text = typeof candidate === "string" ? candidate : null;
@@ -408,6 +419,18 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
       }
     },
     applyNotification(method, params): boolean {
+      // The runtime emits the review lifecycle as two methods and as one
+      // cumulative one; all three describe the same row.
+      const normalized =
+        method === "item/autoApprovalReview/started" || method === "item/autoApprovalReview/completed"
+          ? "item/autoApprovalReview"
+          : method;
+      return applyNormalizedNotification(normalized, params);
+    },
+  };
+
+  function applyNormalizedNotification(method: string, params: JsonObject): boolean {
+    {
       const turnId = asTrimmedString(params.turnId) || asTrimmedString(asObject(params.turn)?.id) || null;
       const item = asObject(params.item) ?? params;
       const deltaKind = DELTA_METHODS[method];
@@ -425,9 +448,14 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
         // Only prose streams into the row's text; output kinds buffer on `detail`.
         const prose = deltaKind === "chat" || deltaKind === "thinking" || deltaKind === "plan";
         const appended = `${existing?.text ?? ""}${separator}${delta}`;
-        const detail = prose
-          ? existing?.detail ?? null
-          : `${existing?.detail ?? ""}${delta}`;
+        // A terminal interaction is a progress signal, not output: it keeps the
+        // row alive without gluing keystrokes onto the command's detail.
+        const detail =
+          method === TERMINAL_INTERACTION_METHODS[0] || method === TERMINAL_INTERACTION_METHODS[1]
+            ? existing?.detail ?? null
+            : prose
+              ? existing?.detail ?? null
+              : `${existing?.detail ?? ""}${delta}`;
         upsert(
           {
             id,
@@ -585,8 +613,9 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
         default:
           return false;
       }
-    },
-  };
+      return false;
+    }
+  }
 }
 
 /** Compact one-line summary used by the thread list rows. */
