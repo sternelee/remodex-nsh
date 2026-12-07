@@ -18,6 +18,16 @@ import {
   type PhoneModelOption,
 } from "./phone-models";
 import {
+  decodePlugins,
+  decodeSkills,
+  mentionablePlugins,
+  mentionInputItems,
+  mergeSkills,
+  type PhoneMentionSelection,
+  type PhonePlugin,
+  type PhoneSkill,
+} from "./phone-mentions";
+import {
   mergeRateLimitBuckets,
   rateLimitBucketsFromMessage,
   visibleRateLimitRows,
@@ -114,7 +124,8 @@ export interface PhoneUiController {
   sendPromptWithImages(
     threadId: string,
     text: string,
-    images: Array<{ mimeType: string; dataBase64: string; name?: string }>
+    images: Array<{ mimeType: string; dataBase64: string; name?: string }>,
+    mentions?: PhoneMentionSelection
   ): Promise<string | null>;
   /** Fast/plan/model/effort the next `turn/start` from this phone carries. */
   turnOptions(threadId: string): PhoneTurnOptions;
@@ -146,6 +157,13 @@ export interface PhoneUiController {
   pendingRequests(): Array<{ id: string; method: string; params: JsonValue }>;
   /** The live `model/list` catalog, so the picker matches this Mac's runtime. */
   modelOptions(force?: boolean): Promise<PhoneModelOption[]>;
+  /**
+   * `skills/list` for a set of working directories, merged with the global list
+   * the same way the original app does so personal skills stay discoverable.
+   */
+  skills(cwds?: string[], forceReload?: boolean): Promise<PhoneSkill[]>;
+  /** `plugin/list`, narrowed to the plugins that can be mentioned. */
+  plugins(cwds?: string[], forceReload?: boolean): Promise<PhonePlugin[]>;
   /**
    * Whether this runtime advertises plan mode (`collaborationMode/list`). The
    * original probes it after the socket is usable and keeps trying regardless,
@@ -513,6 +531,48 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       session = null;
       publish();
     },
+    skills: async (cwds = [], forceReload = false) => {
+      const current = requireSession("Loading skills");
+      const normalized = cwds.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+      const params: Record<string, JsonValue> = {};
+      if (normalized.length) params.cwds = normalized as unknown as JsonValue;
+      if (forceReload) params.forceReload = true;
+      let value: JsonValue;
+      try {
+        value = (await current.rpc.request("skills/list", params as unknown as JsonValue)) as JsonValue;
+      } catch (error) {
+        // Older runtimes only accept a single `cwd`; the original retries that way.
+        if (!normalized.length || !shouldRetryWithCwd(error)) throw error;
+        const fallback: Record<string, JsonValue> = { cwd: normalized[0]! };
+        if (forceReload) fallback.forceReload = true;
+        value = (await current.rpc.request("skills/list", fallback as unknown as JsonValue)) as JsonValue;
+      }
+      const scoped = decodeSkills(value);
+      if (scoped === null) throw new Error("skills/list response missing skills");
+      if (!normalized.length) return mergeSkills(scoped);
+      // Some runtimes answer only cwd-scoped skills; the global pass keeps
+      // personal skills visible from project tasks.
+      const globalParams: Record<string, JsonValue> = forceReload ? { forceReload: true } : {};
+      let global: PhoneSkill[] = [];
+      try {
+        const value2 = (await current.rpc.request("skills/list", globalParams as unknown as JsonValue)) as JsonValue;
+        global = decodeSkills(value2) ?? [];
+      } catch {
+        global = [];
+      }
+      return mergeSkills(scoped, global);
+    },
+    plugins: async (cwds = [], forceReload = false) => {
+      const current = requireSession("Loading plugins");
+      const normalized = cwds.map((entry) => entry.trim()).filter((entry) => entry.length > 0);
+      const params: Record<string, JsonValue> = {};
+      if (normalized.length) params.cwds = normalized as unknown as JsonValue;
+      if (forceReload) params.forceReload = true;
+      const value = (await current.rpc.request("plugin/list", params as unknown as JsonValue)) as JsonValue;
+      const decoded = decodePlugins(value);
+      if (decoded === null) throw new Error("plugin/list response missing marketplaces");
+      return mentionablePlugins(decoded);
+    },
     planModeSupported: async (force = false) => {
       if (planSupport !== null && !force) return planSupport;
       const current = requireSession("Checking plan mode");
@@ -685,7 +745,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const value = (await current.startTurn(threadId, text, turnStartExtra(threadId))) as JsonValue;
       return readTurnId(value);
     },
-    sendPromptWithImages: async (threadId, text, images) => {
+    sendPromptWithImages: async (threadId, text, images, mentions) => {
       const current = requireSession("Sending");
       const input: JsonValue[] = [];
       const prompt = text.trim();
@@ -697,6 +757,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
           : `data:${image.mimeType || "image/png"};base64,${image.dataBase64}`;
         input.push({ type: "image", url } as JsonValue);
       }
+      // Skills and `@plugin` mentions ride along as structured input items, the
+      // way the original app sends them.
+      if (mentions) input.push(...mentionInputItems(mentions));
       if (!input.length) throw new Error("A prompt needs text or at least one image.");
       const result = await current.rpc.request("turn/start", {
         ...(turnStartExtra(threadId) ?? {}),
@@ -806,3 +869,24 @@ export function readTurnId(value: JsonValue | undefined): string | null {
   }
   return null;
 }
+/**
+ * `skills/list` is retried with a single `cwd` when older runtimes reject the
+ * `cwds` array — same condition the original app uses
+ * (`shouldRetrySkillsListWithCwdFallback`).
+ */
+function shouldRetryWithCwd(error: unknown): boolean {
+  const record = (error ?? {}) as { code?: unknown; message?: unknown };
+  const code = typeof record.code === "number" ? record.code : null;
+  if (code !== null && code !== -32600 && code !== -32602) return false;
+  const message = String(record.message ?? "").toLowerCase();
+  return (
+    message.includes("invalid") ||
+    message.includes("unknown field") ||
+    message.includes("unrecognized field") ||
+    message.includes("missing field") ||
+    message.includes("expected") ||
+    message.includes("cwds")
+  );
+}
+
+/** Reads ids out of a `turn/start` result across runtime spellings. */

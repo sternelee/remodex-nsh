@@ -23,6 +23,14 @@ import {
   reconcileEffort,
 } from "./src/ui/phone-models";
 import type { PhoneModelOption } from "./src/ui/phone-models";
+import {
+  pluginMatchesQuery,
+  resolveMentionTokens,
+  skillLabel,
+  type PhoneMentionSelection,
+  type PhonePlugin,
+  type PhoneSkill,
+} from "./src/ui/phone-mentions";
 import { ACCESS_MODE_OPTIONS, accessModeLabel, type PhoneAccessMode } from "./src/ui/phone-access";
 import { rateLimitRowSummary } from "./src/ui/phone-usage";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
@@ -242,6 +250,9 @@ function App() {
   const phoneFastMode = signal(false);
   const phonePlanMode = signal(false);
   const phonePlanAvailable = signal(true);
+  const phoneSkills = signal<PhoneSkill[]>([]);
+  const phonePlugins = signal<PhonePlugin[]>([]);
+  const phoneMentionQuery = signal("");
   const phonePlanSupported = signal(true);
   // The Mac's live `model/list`; empty until the first task opens, so the
   // picker falls back to the built-in list until the catalog arrives.
@@ -725,6 +736,8 @@ function App() {
       syncPhoneTurnSignals(thread.id);
       // The catalog decides which models, efforts and Fast tiers are on offer.
       await loadPhoneModels(thread.id);
+      // Skills and plugins are scoped to the task's own checkout.
+      await loadPhoneMentions(modelThreadCwd(thread.id));
       phoneSelected.set({
         id: thread.id,
         title: thread.title?.trim() || thread.id,
@@ -753,7 +766,12 @@ function App() {
     rememberPhoneTurnOptions(selected.id);
     busy.set(true);
     try {
-      const turnId = await active.sendPrompt(selected.id, text);
+      const turnId = await active.sendPromptWithImages(
+        selected.id,
+        text,
+        [],
+        phoneMentionSelection(text)
+      );
       if (turnId) {
         lastTurnId.set(turnId);
         phoneNotice.set("Sent to Codex.");
@@ -867,6 +885,69 @@ function App() {
   }
 
   /** Loads the Mac's model catalog once per task and reconciles the composer. */
+  /**
+   * The composer's `@` catalog: skills and mentionable plugins for the task's
+   * own cwd, refreshed on demand like the original's mention sheet.
+   */
+  /** The task's own cwd, when the Mac reported one. */
+  function modelThreadCwd(threadId: string): string {
+    const row = phoneThreads().find((entry) => entry.id === threadId);
+    return row?.cwd ?? "";
+  }
+
+  async function loadPhoneMentions(cwd?: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    const cwds = cwd ? [cwd] : [];
+    try {
+      const [skills, plugins] = await Promise.all([active.skills(cwds), active.plugins(cwds)]);
+      phoneSkills.set(skills);
+      phonePlugins.set(plugins);
+    } catch (error) {
+      phoneNotice.set(`Mentions unavailable: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** A one-line readout of what the prompt's `@tokens` will resolve to. */
+  function phoneMentionSummary(): string {
+    const selection = phoneMentionSelection(phonePrompt());
+    const parts = [
+      ...selection.skills.map((skill) => skill.name),
+      ...selection.plugins.map((plugin) => plugin.displayTitle),
+    ];
+    if (parts.length) return `Attached: ${parts.join(", ")}`;
+    const skills = phoneSkills();
+    const plugins = phonePlugins();
+    if (!skills.length && !plugins.length) return "No skills or plugins reported by the Mac yet.";
+    return `${skills.length} skills, ${plugins.length} plugins available — type @ to attach one.`;
+  }
+
+  /** The `@` affordances offered under the composer. */
+  function phoneMentionChoices(): Array<{ label: string; token: string }> {
+    const query = phoneMentionQuery().trim().toLowerCase();
+    const skills = phoneSkills()
+      .filter((skill) => !query || skill.id.includes(query))
+      .slice(0, 4)
+      .map((skill) => ({ label: skillLabel(skill), token: `@${skill.name} ` }));
+    const plugins = phonePlugins()
+      .filter((plugin) => pluginMatchesQuery(plugin, query))
+      .slice(0, 3)
+      .map((plugin) => ({ label: plugin.displayTitle, token: `@${plugin.name} ` }));
+    return [...skills, ...plugins];
+  }
+
+  /** Appends a mention token to the prompt and keeps focus on the composer. */
+  function insertPhoneMention(token: string): void {
+    const current = phonePrompt().trimEnd();
+    phonePrompt.set(current ? `${current} ${token}` : token);
+    phoneMentionQuery.set("");
+  }
+
+  /** `@token` resolution for the prompt about to be sent. */
+  function phoneMentionSelection(text: string): PhoneMentionSelection {
+    return resolveMentionTokens(text, phoneSkills(), phonePlugins());
+  }
+
   async function loadPhoneModels(threadId: string): Promise<void> {
     const active = phone();
     if (!active) return;
@@ -1081,9 +1162,13 @@ function App() {
     rememberPhoneTurnOptions(selected.id);
     busy.set(true);
     try {
-      await active.sendPromptWithImages(selected.id, phonePrompt().trim(), [
-        { mimeType: match[1] ?? "image/png", dataBase64: match[2] ?? "" },
-      ]);
+      const promptText = phonePrompt().trim();
+      await active.sendPromptWithImages(
+        selected.id,
+        promptText,
+        [{ mimeType: match[1] ?? "image/png", dataBase64: match[2] ?? "" }],
+        phoneMentionSelection(promptText)
+      );
       phoneImage.set("");
       phonePrompt.set("");
       phoneNotice.set("Sent with an image attachment.");
@@ -1746,12 +1831,31 @@ function App() {
                       ))}
                     </View>
                   ) : null}
+                  <View class="gap-1">
+                    <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
+                      Mentions
+                    </Text>
+                    <Text class="text-[11px] text-muted-foreground">
+                      {phoneMentionSummary()}
+                    </Text>
+                    {phoneMentionChoices().length ? (
+                      <View class="flex-row flex-wrap gap-1">
+                        {phoneMentionChoices().map((choice) => (
+                          <ActionButton
+                            label={choice.label}
+                            onPress={() => insertPhoneMention(choice.token)}
+                            disabled={busy()}
+                          />
+                        ))}
+                      </View>
+                    ) : null}
+                  </View>
                   <Editor
                     value={phonePrompt()}
                     language="plaintext"
                     lineNumbers={false}
                     softWrap={true}
-                    placeholder="Ask Codex to do something…"
+                    placeholder="Ask Codex to do something… (@skill, @plugin)"
                     onChange={(event: { value: string }) => phonePrompt.set(event.value)}
                   />
                   <View class="flex-row gap-2">

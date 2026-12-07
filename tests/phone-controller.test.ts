@@ -443,6 +443,98 @@ test("archiving, renaming and forking run through the bridge", async () => {
   bridge.stop();
 });
 
+test("skills merge the cwd-scoped list with the global one and fall back to cwd", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  // First call: the runtime rejects `cwds`, so the controller retries with `cwd`.
+  let before = codex.sent.length;
+  const pending = controller.skills(["/repo"]);
+  await waitFor(() => codex.sent.length > before);
+  let request = codex.lastRequest();
+  expect(request.method).toBe("skills/list");
+  expect(request.params).toEqual({ cwds: ["/repo"] } as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    error: { code: -32602, message: "Invalid params: unexpected field `cwds`" },
+  });
+  await waitFor(() => codex.sent.length > before + 1);
+  request = codex.lastRequest();
+  expect(request.params).toEqual({ cwd: "/repo" } as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: {
+      data: [
+        {
+          cwd: "/repo",
+          skills: [
+            { name: "review", path: "/repo/.codex/skills/review/SKILL.md", scope: "project" },
+            { name: "shared", enabled: false },
+          ],
+        },
+      ],
+    },
+  });
+
+  // Then the global pass, which supplies the personal skill and re-enables one.
+  await waitFor(() => codex.sent.length > before + 2);
+  request = codex.lastRequest();
+  expect(request.params).toEqual({} as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: {
+      skills: [
+        { name: "shared", enabled: true, path: "/home/.codex/skills/shared/SKILL.md" },
+        { name: "deploy" },
+      ],
+    },
+  });
+
+  const skills = await pending;
+  expect(skills.map((entry) => entry.name)).toEqual(["deploy", "review", "shared"]);
+  expect(skills.find((entry) => entry.name === "shared")?.enabled).toBe(true);
+
+  controller.stop();
+  bridge.stop();
+});
+
+test("only mentionable plugins come back from plugin/list", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const before = codex.sent.length;
+  const pending = controller.plugins(["/repo"], true);
+  await waitFor(() => codex.sent.length > before);
+  const request = codex.lastRequest();
+  expect(request.method).toBe("plugin/list");
+  expect(request.params).toEqual({ cwds: ["/repo"], forceReload: true } as never);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: {
+      marketplaces: [
+        {
+          name: "team",
+          path: "/marketplaces/team",
+          plugins: [
+            { id: "p1", name: "pr-review", installed: true, enabled: false },
+            { id: "p2", name: "browse-only", installed: false, enabled: false },
+            { id: "p3", name: "default-plugin", installed: false, enabled: false, installPolicy: "INSTALLED_BY_DEFAULT" },
+          ],
+        },
+      ],
+    },
+  });
+  const plugins = await pending;
+  expect(plugins.map((entry) => entry.name)).toEqual(["pr-review", "default-plugin"]);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("plan mode support is probed once and cached", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

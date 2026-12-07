@@ -137,6 +137,47 @@ test("a prompt can carry image attachments as turn input parts", async () => {
   rig.bridge.stop();
 });
 
+test("skill and plugin mentions ride along as structured turn input", async () => {
+  const rig = await pairController();
+  await rig.controller.connect(rig.pairingText);
+  await waitFor(() => rig.controller.snapshot().state === "encrypted");
+
+  await rig.controller.sendPromptWithImages("thread_men", "Use @review and @pr-review, please.", [], {
+    skills: [
+      {
+        id: "review",
+        name: "review",
+        description: "",
+        path: "/skills/review/SKILL.md",
+        scope: "user",
+        enabled: true,
+      },
+    ],
+    plugins: [
+      {
+        id: "p1",
+        name: "pr-review",
+        marketplaceName: "team",
+        marketplacePath: "/marketplaces/team",
+        displayTitle: "PR Review",
+        shortDescription: "",
+        installed: true,
+        enabled: true,
+        installPolicy: "",
+      },
+    ],
+  });
+  await rig.bridge.settle();
+  const request = rig.codex.lastRequest();
+  expect(request.method).toBe("turn/start");
+  const params = request.params as { input: Array<Record<string, unknown>> };
+  expect(params.input.map((part) => part.type)).toEqual(["text", "skill", "mention"]);
+  expect(params.input[1]).toEqual({ type: "skill", id: "review", name: "review", path: "/skills/review/SKILL.md" });
+  expect(params.input[2]).toEqual({ type: "mention", name: "@pr-review", path: "/marketplaces/team" });
+  rig.controller.stop();
+  rig.bridge.stop();
+});
+
 test("prompt answers and approvals resolve the pending server request", async () => {
   const rig = await pairController();
   await rig.controller.connect(rig.pairingText);
