@@ -212,6 +212,19 @@ test("an open task can start a review of its changes", async () => {
   );
 });
 
+test("an open task offers both fork destinations", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Fork into local"));
+
+  const texts = app.texts();
+  expect(texts).toContain("Fork into new worktree");
+});
+
 test("an open task shows how full its context window is", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

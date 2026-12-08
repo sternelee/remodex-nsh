@@ -187,6 +187,8 @@ export interface PhoneTaskRow {
   sourceLabel: string | null;
   /** Live activity from the bridge: "Running", "Needs approval", "Failed"… */
   activityLabel: string | null;
+  /** The project checkout, so a fork can create its worktree from the right repo. */
+  cwd: string | null;
 }
 
 const AUTOMATION_SOURCE_LABELS: Record<string, string> = {
@@ -226,6 +228,7 @@ export function phoneTaskRows(
         ? (AUTOMATION_SOURCE_LABELS[thread.automationSource] ?? null)
         : null,
       activityLabel: activity ? activity(thread.id) : null,
+      cwd: thread.cwd ?? null,
     }));
 }
 

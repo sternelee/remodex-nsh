@@ -287,8 +287,14 @@ export interface PhoneUiController {
   archiveThread(threadId: string, archived: boolean): Promise<void>;
   /** `thread/name/set`, so a task can be renamed from the phone. */
   renameThread(threadId: string, name: string): Promise<string>;
-  /** `thread/fork`; returns the new task's id and title when the Mac reports it. */
-  forkThread(threadId: string): Promise<{ threadId: string | null; title: string | null }>;
+  /**
+   * `thread/fork`; returns the new task's id and title when the Mac reports it.
+   * `cwd` moves the fork into a new worktree, the way "Fork into new worktree" does.
+   */
+  forkThread(
+    threadId: string,
+    options?: { cwd?: string | null },
+  ): Promise<{ threadId: string | null; title: string | null }>;
   /**
    * `thread/start`: a new task on the Mac in `cwd`. A brand-new chat takes the
    * runtime's own defaults, so no model is sent unless one is named.
@@ -2047,16 +2053,24 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       // The bridge echoes the stored name; fall back to the one just sent.
       return firstString(isJsonObject(value) ? value : {}, ["name", "title"]) || trimmed;
     },
-    forkThread: async (threadId) => {
+    forkThread: async (threadId, options) => {
       const current = requireSession("Forking the task");
       const value = (await current.rpc.request("thread/fork", { threadId } as unknown as JsonValue)) as JsonValue;
       const record = isJsonObject(value) ? value : {};
       // The bridge answers `{forkedThreadId, title}`; a direct app-server reply
       // nests the new thread under `thread`.
       const forked = isJsonObject(record.thread) ? record.thread : {};
+      const forkedId =
+        firstString(record, ["forkedThreadId", "threadId"]) || firstString(forked, ["id"]) || null;
+      // A worktree fork is the same conversation in a different folder, so the move
+      // is a settings update rather than a fork parameter.
+      const targetCwd = (options?.cwd ?? "").trim();
+      if (forkedId && targetCwd) {
+        const settings: Record<string, JsonValue> = { threadId: forkedId, cwd: targetCwd };
+        await current.rpc.request("thread/settings/update", settings as unknown as JsonValue);
+      }
       return {
-        threadId:
-          firstString(record, ["forkedThreadId", "threadId"]) || firstString(forked, ["id"]) || null,
+        threadId: forkedId,
         title: firstString(record, ["title", "name"]) || firstString(forked, ["title", "name"]) || null,
       };
     },

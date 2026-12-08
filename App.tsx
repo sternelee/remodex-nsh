@@ -64,6 +64,12 @@ import {
 import { terminalViewLines } from "./src/ui/phone-terminal";
 import { reviewTargetFromBranch, type CodexReviewTarget } from "./src/ui/phone-review";
 import {
+  forkBranchName,
+  forkProjectPath,
+  forkWorktreeParams,
+  type ForkDestination,
+} from "./src/ui/phone-fork";
+import {
   contextUsageBarWidth,
   contextUsageDetail,
   contextUsageLabel,
@@ -428,6 +434,8 @@ function App() {
     plan: PhonePlanRow[];
     status: string;
     settings: Array<{ label: string; value: string }>;
+    /** The project checkout this task runs in, for a worktree fork. */
+    cwd: string | null;
     /** The turn whose diff the revert button would undo, when one is captured. */
     revertTurnId: string | null;
     revertDiff: string;
@@ -494,6 +502,8 @@ const phoneFolderQuery = signal("");
 const phoneNewFolder = signal("");
   // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
   const phoneReviewBranch = signal("");
+  // A fork branch is a suggestion until the reader edits it.
+  const phoneForkBranch = signal("");
   const phoneGoal = signal<PhoneThreadGoal | null>(null);
   const phoneGoalObjective = signal("");
   const phoneGoalBudget = signal("");
@@ -2039,6 +2049,7 @@ const phoneNewFolder = signal("");
         plan: phonePlanRows(model),
         status: phoneStatusLine(model),
         settings: phoneSettingLabels(model),
+        cwd: ((thread as { cwd?: string | null }).cwd ?? null),
         revertTurnId: lastTurnId(),
         revertDiff: diffForTurn(
           model.diffs().map((entry) => ({ turnId: entry.turnId, diff: entry.diff })),
@@ -2625,18 +2636,46 @@ const phoneNewFolder = signal("");
     }
   }
 
-  async function forkPhoneThread(thread: { id: string; title: string }): Promise<void> {
+  /**
+   * A local fork stays in the same project; a worktree fork creates the branch
+   * first and then moves the copy into it, which is the two-step the original uses.
+   */
+  async function forkPhoneThread(
+    thread: { id: string; title: string; cwd?: string | null },
+    destination: ForkDestination = "local"
+  ): Promise<void> {
     const active = phone();
     if (!active) return;
     busy.set(true);
     try {
-      const forked = await active.forkThread(thread.id);
+      let targetCwd: string | null = null;
+      if (destination === "newWorktree") {
+        const branch = phoneForkBranch().trim() || forkBranchName(thread);
+        const params = forkWorktreeParams(thread.cwd ?? "", branch);
+        const created = (await active.request(
+          "git/createWorktree",
+          params as unknown as JsonValue
+        )) as unknown as { branch?: string; worktreePath?: string; alreadyExisted?: boolean };
+        if (created?.alreadyExisted) {
+          phoneNotice.set(
+            `A worktree for ${created.branch ?? branch} already exists. Choose a different name.`
+          );
+          busy.set(false);
+          phoneForkBranch.set("");
+          return;
+        }
+        targetCwd = forkProjectPath(created?.worktreePath);
+      }
+      const forked = await active.forkThread(thread.id, { cwd: targetCwd });
       await refreshPhoneThreads(true);
       phoneNotice.set(
         forked.threadId
-          ? `Forked into ${forked.title ?? forked.threadId}.`
+          ? destination === "newWorktree"
+            ? `Forked into a new worktree: ${forked.title ?? forked.threadId}.`
+            : `Forked into ${forked.title ?? forked.threadId}.`
           : "The Mac did not report the forked task."
       );
+      phoneForkBranch.set("");
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -4061,7 +4100,13 @@ const phoneNewFolder = signal("");
                             <ActionButton label="Copy id" onPress={() => void copyPhoneSessionId(thread.id)} />
                             <ActionButton
                               label="Fork"
-                              onPress={() => void forkPhoneThread({ id: thread.id, title: thread.title })}
+                              onPress={() =>
+                                void forkPhoneThread({
+                                  id: thread.id,
+                                  title: thread.title,
+                                  cwd: thread.cwd,
+                                })
+                              }
                               disabled={busy()}
                             />
                             <ActionButton
@@ -4460,6 +4505,41 @@ const phoneNewFolder = signal("");
                             }
                             void startPhoneReview(target);
                           }}
+                          disabled={busy()}
+                        />
+                      </View>
+                    </View>
+                  ))}
+                  {card("Fork", "A fork keeps this conversation; a worktree fork moves the copy into a new branch.", (
+                    <View class="gap-2">
+                      <View class="flex-row flex-wrap gap-2">
+                        <ActionButton
+                          label="Fork into local"
+                          onPress={() =>
+                            void forkPhoneThread({
+                              id: selected.id,
+                              title: selected.title,
+                              cwd: selected.cwd,
+                            })
+                          }
+                          disabled={busy()}
+                        />
+                      </View>
+                      <Input
+                        value={phoneForkBranch()}
+                        placeholder={forkBranchName({ id: selected.id, title: selected.title })}
+                        returnKeyType="done"
+                        onChange={(event: { value: string }) => phoneForkBranch.set(event.value)}
+                      />
+                      <View class="flex-row flex-wrap gap-2">
+                        <ActionButton
+                          label="Fork into new worktree"
+                          onPress={() =>
+                            void forkPhoneThread(
+                              { id: selected.id, title: selected.title, cwd: selected.cwd },
+                              "newWorktree"
+                            )
+                          }
                           disabled={busy()}
                         />
                       </View>

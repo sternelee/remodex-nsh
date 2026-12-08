@@ -860,6 +860,21 @@ test("archiving, renaming and forking run through the bridge", async () => {
   expect(forked.threadId).toBe("thread_fork");
   expect(forked.title).toBe("Release notes (fork)");
 
+  // A worktree fork moves the copy afterwards, because `thread/fork` has no folder.
+  const forksBefore = codex.sent.length;
+  const worktreeFork = controller.forkThread("thread_a", { cwd: "/tmp/wt/fork-release" });
+  await waitFor(
+    () => codex.sent.length > forksBefore && codex.lastRequest().method === "thread/fork"
+  );
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { thread: { id: "thread_wt", title: "Worktree fork" } },
+  });
+  // The move itself is a settings update the bridge owns, so it never reaches the
+  // app-server directly; what the phone reports is the new task's id.
+  expect((await worktreeFork).threadId).toBe("thread_wt");
+
   controller.stop();
   bridge.stop();
 });
