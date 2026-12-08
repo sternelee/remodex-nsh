@@ -56,6 +56,12 @@ import {
 } from "./src/ui/phone-commands";
 import { terminalViewLines } from "./src/ui/phone-terminal";
 import {
+  APP_VERSION,
+  HOW_IT_WORKS,
+  diagnosticsReport,
+  shortDeviceId,
+} from "./src/ui/phone-diagnostics";
+import {
   bridgeInfoFrom,
   bridgeInfoRows,
   bridgeUpdateHint,
@@ -416,6 +422,8 @@ function App() {
   const phonePinned = signal<string[]>([]);
   /** Every Mac this phone trusts, so the phone can drive more than one machine. */
   const phoneMacs = signal<TrustedMacRecord[]>([]);
+  /** The last diagnostics blob copied, shown so a user can read it before pasting. */
+  const phoneDiagnostics = signal("");
   const phoneActiveMac = signal<string | null>(null);
   /** Archived tasks, loaded on demand the way the iPhone's archived screen is. */
   const phoneArchived = signal<boolean>(false);
@@ -1162,6 +1170,32 @@ const phoneNewCwd = signal("");
     if (!link) return;
     await Clipboard.writeText(link);
     phoneNotice.set("Sign-in link copied.");
+  }
+
+  /** What a bug report needs: versions, ids shortened, and no session token. */
+  function phoneDiagnosticsText(): string {
+    const record = phone()?.profileRecord();
+    const bridge = phoneBridge() ?? bridgeInfoFrom(null);
+    return diagnosticsReport({
+      appVersion: APP_VERSION,
+      platform: platform.name,
+      connectionState: phoneSnapshot().state,
+      phoneDeviceId: record?.phoneDeviceId ?? null,
+      macDeviceId: record?.trustedMac?.macDeviceId ?? null,
+      macDisplayName: phoneSnapshot().displayName,
+      bridgeVersion: bridge.bridgeVersion,
+      codexTransportMode: bridge.transportMode,
+      relayUrl: phoneSnapshot().relayUrl,
+      trustedMacCount: phoneMacs().length,
+      lastError: phoneSnapshot().lastError,
+    });
+  }
+
+  async function copyPhoneDiagnostics(): Promise<void> {
+    const text = phoneDiagnosticsText();
+    phoneDiagnostics.set(text);
+    await Clipboard.writeText(text);
+    phoneNotice.set("Diagnostics copied.");
   }
 
   /** Live activity word for one row, mirrored from the bridge's pushes. */
@@ -4545,6 +4579,41 @@ const phoneNewCwd = signal("");
             <ActionButton label="Refresh account" onPress={() => void refreshPhoneAccount()} disabled={busy()} />
             <ActionButton label="Disconnect" onPress={disconnectPhone} disabled={busy()} />
           </View>
+
+          {card("About", "Chats stay between this phone and the Mac it trusts; the relay cannot read them.", (
+            <View class="gap-2">
+              {HOW_IT_WORKS.map((line) => (
+                <Text class="text-[11px] text-muted-foreground">{line}</Text>
+              ))}
+              <DetailList
+                rows={[
+                  { label: "Build", value: APP_VERSION, mono: true, tone: "neutral" },
+                  {
+                    label: "Phone",
+                    value: shortDeviceId(phone()?.profileRecord().phoneDeviceId ?? null),
+                    mono: true,
+                    tone: "neutral",
+                  },
+                  {
+                    label: "This Mac",
+                    value: shortDeviceId(phone()?.profileRecord().trustedMac?.macDeviceId ?? null),
+                    mono: true,
+                    tone: "neutral",
+                  },
+                ]}
+              />
+              <ActionButton
+                label="Copy diagnostics"
+                onPress={() => void copyPhoneDiagnostics()}
+                disabled={busy()}
+              />
+              {phoneDiagnostics() ? (
+                <Scroll class="max-h-32 rounded-(--radius) border border-border bg-muted p-2">
+                  <Text class="font-mono text-[10px] text-muted-foreground">{phoneDiagnostics()}</Text>
+                </Scroll>
+              ) : null}
+            </View>
+          ))}
         </View>
       );
     }

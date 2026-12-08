@@ -159,7 +159,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (673 nsh tests across 77 files, 43 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (678 nsh tests across 78 files, 43 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -208,6 +208,7 @@ and the access picker walks both the modern sandbox object and the legacy
 | turn history paging | `src/ui/thread-paging.ts` asks `thread/turns/list` for five turns newest-first (`sortDirection: "desc"`, `itemsView: "full"`), decodes `data`/`items`/`turns` plus a cursor, and reverses the page for the timeline. `src/ui/phone-controller.ts` opens a task through that endpoint and falls back to a single `thread/read` when the runtime refuses it (`-32601`, unknown method, `excludeturns`); the refusal is remembered for the connection. `ThreadModel.prependHistoryTurns` gives older rows orders below the earliest known one, so "Load earlier turns" never reorders the live timeline. |
 | live session events | `src/client/thread-model.ts` applies the original event vocabulary: streamed item deltas grow one row per item (command, tool and file-change output buffered on the row detail and shown as its last lines), `thread/status/changed` puts the running indicator up for a run this phone never saw start (a replayed status is ignored), and `thread/replaced` asks the screen to re-read a thread the runtime re-keyed. `src/ui/phone-controller.ts` surfaces `account/login/completed` / `account/updated`: a failed sign-in becomes a visible alert, and both bump a revision the account card watches.                                                                                                                                                                                                                                                                                                                                                                                         |
 
+| diagnostics | `src/ui/phone-diagnostics.ts` renders the About card's pasteable report: versions, connection state, shortened device ids, the relay *host* only (never the session id), and the last error; `HOW_IT_WORKS` carries the three-line explanation the original's About card linked out to. |
 Everything else (`thread/*`, `turn/*`, `item/*`, `review/*`, `account/read`, `getAuthStatus` fall-through) is forwarded to `codex app-server` with the phone's request id preserved. `git/transferManagedHandoff` is handled locally by `src/bridge/handoff.ts`, which transfers the managed worktree as a patch plus untracked files instead of relying on the private desktop IPC. Server-initiated requests (`item/commandExecution/requestApproval`, `item/fileChange/requestApproval`, `item/permissions/requestApproval`, `item/tool/requestUserInput`) are forwarded to the phone untouched, and the phone answers them with a JSON-RPC _result_ carrying the same id (`src/client/phone-session.ts` → `respondToRequest`).
 
 ## Codex draft helper

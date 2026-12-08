@@ -300,6 +300,25 @@ test("phone account screen shows the pairing identity", async () => {
   expect(texts).toContain("Usage limits");
 });
 
+test("the account screen can hand over diagnostics without a session id", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+  await app.press("This iPhone");
+  await app.press("Account");
+  await app.waitUntil(() => app.texts().some((text) => text === "Copy diagnostics"));
+
+  // The explainer reads before anything is copied.
+  expect(app.texts().some((text) => text.includes("end to end"))).toBe(true);
+
+  await app.press("Copy diagnostics");
+  await app.waitUntil(() => app.texts().some((text) => text.startsWith("app: ")));
+  const report = app.texts().find((text) => text.startsWith("app: ")) ?? "";
+  expect(report.includes("app: 4.0.0")).toBe(true);
+  expect(report.includes("connection:")).toBe(true);
+  // A report never carries the relay session id.
+  expect(report.includes("session")).toBe(false);
+});
+
 test("the phone can open the archived list and sees an empty state", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
