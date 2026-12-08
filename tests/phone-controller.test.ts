@@ -160,6 +160,28 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   second.stop();
 });
 
+test("completion alerts are a phone preference that survives a relaunch", async () => {
+  const { relay, bridge, controller, store } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+  // Alerts start on, matching the original app's default.
+  expect(controller.alertsEnabled()).toBe(true);
+  expect(await controller.setAlertsEnabled(false)).toBe(false);
+  expect(controller.alertsEnabled()).toBe(false);
+  expect(store.current()?.alertsEnabled).toBe(false);
+
+  const relaunched = createPhoneController({
+    store,
+    connector: relay.connector,
+    post: async () => ({ status: 404, body: { error: "session_unavailable" } }),
+    reconnect: false,
+  });
+  await relaunched.ready();
+  expect(relaunched.alertsEnabled()).toBe(false);
+  relaunched.stop();
+  controller.stop();
+  bridge.stop();
+});
+
 test("composer defaults feed new tasks and leave stored settings alone", async () => {
   const { relay, bridge, controller, store } = await rig();
   await controller.connect(bridge.pairingPayloadText());

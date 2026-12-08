@@ -136,6 +136,8 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     ready: async () => undefined,
+    alertsEnabled: () => true,
+    setAlertsEnabled: async (enabled: boolean) => enabled,
     composerDefaults: () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),
     setComposerDefaults: async () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),
     trustedMacs: () => [

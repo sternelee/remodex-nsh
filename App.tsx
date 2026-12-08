@@ -787,8 +787,12 @@ function App() {
     phoneSnapshot.set(active.snapshot());
     phoneMacs.set(active.trustedMacs());
     phoneActiveMac.set(active.activeMacId());
+    phoneAlertsEnabled.set(active.alertsEnabled());
     refreshPhoneDefaults();
   }
+
+  /** Whether a finished turn may raise a system alert (phone-side preference). */
+  const phoneAlertsEnabled = signal<boolean>(true);
 
   /** The composer defaults this phone applies to tasks with no stored settings. */
   const phoneComposerDefaults = signal<PhoneComposerDefaults>({
@@ -817,6 +821,21 @@ function App() {
       const next = await active.setComposerDefaults(patch);
       phoneComposerDefaults.set(next);
       phoneNotice.set("Saved the defaults new tasks start from.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Turns completion alerts on or off, here and on the Mac's register call. */
+  async function togglePhoneAlerts(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      const enabled = await active.setAlertsEnabled(!phoneAlertsEnabled());
+      phoneAlertsEnabled.set(enabled);
+      phoneNotice.set(enabled ? "Completion alerts are on." : "Completion alerts are off.");
+      // The Mac keeps an alerts flag per registration, so it is re-sent.
+      if (phonePushToken().trim()) await registerPhonePushToken();
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     }
@@ -1485,7 +1504,7 @@ function App() {
     }
     await runPhoneMethod("notifications/push/register", {
       deviceToken: token,
-      alertsEnabled: true,
+      alertsEnabled: phoneAlertsEnabled(),
       appEnvironment: phonePushEnv(),
     });
   }
@@ -2456,7 +2475,9 @@ function App() {
           failureMessage: failureMessageOf(params),
         });
         if (!alert) return;
-        void Notifications.show(alert).catch(() => undefined);
+        // The preference is the phone's own: with alerts off the finish still
+        // counts toward the badge, it just does not interrupt.
+        if (phoneAlertsEnabled()) void Notifications.show(alert).catch(() => undefined);
         void Notifications.setBadge(badgeAfterFinish(unreadFinishes + 1)).catch(() => undefined);
         unreadFinishes += 1;
       });
@@ -3630,6 +3651,32 @@ function App() {
 
           {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (
             <DetailList rows={phoneUsageRows()} />
+          ))}
+
+          {card("Completion alerts", "A system alert when a turn finishes somewhere else.", (
+            <View class="gap-2">
+              <DetailList
+                rows={[
+                  {
+                    label: "Alerts",
+                    value: phoneAlertsEnabled() ? "On" : "Off",
+                    mono: false,
+                    tone: phoneAlertsEnabled() ? "good" : "warn",
+                  },
+                  {
+                    label: "Badge",
+                    value: `${unreadFinishes} unread finish${unreadFinishes === 1 ? "" : "es"}`,
+                    mono: false,
+                    tone: "neutral",
+                  },
+                ]}
+              />
+              <ActionButton
+                label={phoneAlertsEnabled() ? "Turn alerts off" : "Turn alerts on"}
+                onPress={() => void togglePhoneAlerts()}
+                disabled={busy()}
+              />
+            </View>
           ))}
 
           {card("Composer defaults", "What a new task starts with; the Mac keeps no copy.", (

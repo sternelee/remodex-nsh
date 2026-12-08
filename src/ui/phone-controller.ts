@@ -319,6 +319,10 @@ export interface PhoneUiController {
    * Defaults the composer starts from on a task that has no stored settings,
    * the way the iPhone's "Composer Defaults" settings are applied.
    */
+  /** Whether a finished turn may raise a system alert; on by default. */
+  alertsEnabled(): boolean;
+  /** Turns completion alerts on or off; the Mac is told on the next register. */
+  setAlertsEnabled(enabled: boolean): Promise<boolean>;
   composerDefaults(): PhoneComposerDefaults;
   setComposerDefaults(patch: Partial<PhoneComposerDefaults>): Promise<PhoneComposerDefaults>;
   /** The runtime permission mode the Mac will use for this task. */
@@ -642,6 +646,18 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
 
   function accessModeFor(threadId: string): PhoneAccessMode {
     return accessModeByThread.get(threadId) ?? composerDefaults().accessMode;
+  }
+
+  function alertsEnabled(): boolean {
+    return profile.alertsEnabled !== false;
+  }
+
+  async function setAlertsEnabled(enabled: boolean): Promise<boolean> {
+    await profileHydration;
+    profile = { ...profile, alertsEnabled: enabled };
+    await store.save(profile).catch(() => undefined);
+    publish();
+    return enabled;
   }
 
   /** Saves the defaults new tasks start from; unfinished tasks are untouched. */
@@ -1801,6 +1817,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
     turnOptions: (threadId) => turnOptionsFor(threadId),
+    alertsEnabled,
+    setAlertsEnabled,
     composerDefaults,
     setComposerDefaults,
     setTurnOptions: (threadId, patch) => {

@@ -45,6 +45,8 @@ export interface PhoneProfile {
   pendingLoginCallback?: StoredLoginCallback;
   /** Tasks the user pinned in the sidebar, in pin order. */
   pinnedThreadIds?: string[];
+  /** Whether finished turns may raise a system alert on this phone. */
+  alertsEnabled?: boolean;
   /** Defaults the composer starts from on tasks with no stored settings. */
   composerDefaults?: StoredComposerDefaults;
 }
@@ -80,6 +82,7 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
     pendingLoginCallback?: unknown;
     pinnedThreadIds?: unknown;
     composerDefaults?: unknown;
+    alertsEnabled?: unknown;
   };
   if (typeof record.phoneDeviceId !== "string" || !record.phoneDeviceId.trim()) return null;
   if (!isStoredKeyPair(record.stored)) return null;
@@ -174,6 +177,7 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
       };
     }
   }
+  if (typeof record.alertsEnabled === "boolean") profile.alertsEnabled = record.alertsEnabled;
   const defaults = record.composerDefaults;
   if (defaults && typeof defaults === "object" && !Array.isArray(defaults)) {
     const row = defaults as { model?: unknown; effort?: unknown; serviceTier?: unknown; accessMode?: unknown };
@@ -208,6 +212,7 @@ export function serializePhoneProfile(profile: PhoneProfile): string {
     pendingLoginCallback: profile.pendingLoginCallback ?? null,
     pinnedThreadIds: profile.pinnedThreadIds ?? [],
     composerDefaults: profile.composerDefaults ?? null,
+    alertsEnabled: profile.alertsEnabled ?? true,
   });
 }
 

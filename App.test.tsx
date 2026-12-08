@@ -119,6 +119,9 @@ test("the account screen carries the composer defaults", async () => {
   expect(texts).toContain("runtime default");
   expect(texts).toContain("Save model and effort");
   expect(texts).toContain("Use fast speed");
+  // Alerts are their own card, on by default, with a single toggle.
+  expect(texts).toContain("Completion alerts");
+  expect(texts).toContain("Turn alerts off");
 });
 
 test("the pair screen lists the trusted Macs and offers switch and forget", async () => {
