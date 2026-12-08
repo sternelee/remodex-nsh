@@ -4,6 +4,7 @@
 import type { ThreadMessage, ThreadModel } from "../client/thread-model";
 import { parseProposedPlan, stripProposedPlan, type ProposedPlan } from "./phone-proposed-plan";
 import { parseCodeComments, type CodeCommentFinding } from "./phone-code-comments";
+import { visibleAnswerText } from "./phone-citations";
 import { messagePreview } from "../client/thread-model";
 import { projectTimeline } from "../client/timeline";
 import {
@@ -135,8 +136,11 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
     if (output) details.push(output);
     // A plan arrives wrapped in its envelope; the card below carries it, so the
     // body would otherwise show the tags around it.
-    const plan = parseProposedPlan(message.text);
-    const review = parseCodeComments(plan ? stripProposedPlan(message.text) : message.text);
+    // Metadata envelopes come out first: the citation block and the plan tag are
+    // both wrapped around prose the reader wants, not prose itself.
+    const visible = visibleAnswerText(message.text, { streaming: message.isStreaming });
+    const plan = parseProposedPlan(visible);
+    const review = parseCodeComments(plan ? stripProposedPlan(visible) : visible);
     return {
       id: message.id,
       label: message.review ? guardianStatusTitle(message.review.status).toUpperCase() : label,

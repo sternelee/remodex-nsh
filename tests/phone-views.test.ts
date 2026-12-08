@@ -116,3 +116,22 @@ test("review findings leave the prose and become cards, worst first", () => {
   expect(rows[0]?.findings.length).toBe(2);
   expect(rows[0]?.findings[0]?.title).toBe("Slow");
 });
+
+test("a memory citation never reaches the row", () => {
+  const rows = phoneMessageRows([
+    {
+      id: "m3",
+      threadId: "t1",
+      role: "assistant",
+      kind: "chat",
+      text: "Done.\n<oai-mem-citation>\nmemory: prefers terse answers\n</oai-mem-citation>",
+      createdAt: 1,
+      turnId: "turn_1",
+      itemId: "item_3",
+      isStreaming: false,
+      orderIndex: 0,
+    },
+  ]);
+  expect(rows[0]?.text).toBe("Done.");
+  expect(rows[0]?.text.includes("memory:")).toBe(false);
+});
