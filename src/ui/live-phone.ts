@@ -13,6 +13,7 @@ import { createTextProfileStore } from "../client/profile";
 import type { TrustedMacRecord } from "../client/profile";
 import type { PhoneAppearance } from "./phone-appearance";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
+import type { FolderListing } from "./phone-projects";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
 import { readPairingCode } from "./phone-scan";
 import type { PhoneGoalUpdate } from "./phone-goal";
@@ -78,6 +79,38 @@ export async function createLivePhoneController(): Promise<LivePhoneSetup> {
 }
 
 /** Deterministic controller used by previews and headless UI tests. */
+/** The pretend home directory of the preview host, so paths look real. */
+const PREVIEW_HOME = "/Users/preview";
+
+/**
+ * The preview's folder tree: a couple of levels deep, enough to walk the picker
+ * (open a shortcut, go into a folder, come back up) with no Mac attached.
+ */
+const previewTree: Record<string, string[]> = {
+  [PREVIEW_HOME]: ["Developer", "Documents"],
+  [`${PREVIEW_HOME}/Developer`]: ["remodex", "notes"],
+  [`${PREVIEW_HOME}/Documents`]: ["Codex"],
+  [`${PREVIEW_HOME}/Developer/remodex`]: ["src", "docs"],
+  [`${PREVIEW_HOME}/Developer/notes`]: [],
+  [`${PREVIEW_HOME}/Documents/Codex`]: [],
+  [`${PREVIEW_HOME}/Developer/remodex/src`]: [],
+  [`${PREVIEW_HOME}/Developer/remodex/docs`]: [],
+};
+
+function previewListing(path: string | null): FolderListing | null {
+  const requested = (path ?? "").trim() || PREVIEW_HOME;
+  const children = previewTree[requested];
+  if (!children) return null;
+  const parent = requested === PREVIEW_HOME ? null : requested.replace(/\/[^/]+$/, "");
+  return {
+    path: requested,
+    parentPath: parent || null,
+    entries: [...children]
+      .sort((left, right) => left.localeCompare(right))
+      .map((name) => ({ name, path: `${requested}/${name}` })),
+  };
+}
+
 export function previewPhoneController(): PhoneUiController {
   let linked = false;
   // The preview keeps its sign-in in memory, so the flow is visible without a Mac.
@@ -171,6 +204,18 @@ export function previewPhoneController(): PhoneUiController {
     setAlertsEnabled: async (enabled: boolean) => enabled,
     composerDefaults: () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),
     setComposerDefaults: async () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),
+    // A tiny folder tree, so the picker can be walked without a Mac.
+    quickFolders: async () => [
+      { id: "home", label: "Home", path: PREVIEW_HOME },
+      { id: "developer", label: "Developer", path: `${PREVIEW_HOME}/Developer` },
+      { id: "documents", label: "Documents", path: `${PREVIEW_HOME}/Documents` },
+    ],
+    browseFolders: async (path: string | null) => previewListing(path),
+    createFolder: async (parentPath: string, name: string) => {
+      const created = `${parentPath.replace(/\/+$/, "")}/${name.trim()}`;
+      previewTree[created] = [];
+      return created;
+    },
     // A copy each call, so the app re-renders when a nickname changes in place.
     trustedMacs: () => previewMacs.map((mac) => ({ ...mac })),
     activeMacId: () => "preview-mac",

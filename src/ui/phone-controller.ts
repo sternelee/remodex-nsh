@@ -28,6 +28,8 @@ import {
   turnPaginationUnsupported,
   turnsListParams,
 } from "./thread-paging";
+import type { FolderListing, QuickFolder } from "./phone-projects";
+import { createdFolderPath, folderListing, quickFolders } from "./phone-projects";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
 import { bridgeInfoFrom, type PhoneBridgeInfo } from "./phone-bridge";
@@ -291,6 +293,18 @@ export interface PhoneUiController {
     cwd?: string;
     model?: string;
   }): Promise<{ threadId: string | null; title: string | null }>;
+  /**
+   * `project/quickLocations`: the folders the Mac offers as shortcuts. Empty on a
+   * machine with none of them, and the picker then starts from the home folder.
+   */
+  quickFolders(): Promise<QuickFolder[]>;
+  /**
+   * `project/listDirectory`: the folders inside `path`, or the Mac's home folder
+   * when none is named. `null` when the Mac could not read it.
+   */
+  browseFolders(path: string | null): Promise<FolderListing | null>;
+  /** `project/createDirectory`: makes a folder and returns its path. */
+  createFolder(parentPath: string, name: string): Promise<string>;
   /** The tasks the user pinned, in pin order; the sidebar keeps them together. */
   pinnedThreadIds(): string[];
   /** Pins or unpins a task and remembers the list on this phone. */
@@ -1995,6 +2009,31 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
           firstString(record, ["forkedThreadId", "threadId"]) || firstString(forked, ["id"]) || null,
         title: firstString(record, ["title", "name"]) || firstString(forked, ["title", "name"]) || null,
       };
+    },
+    quickFolders: async () => {
+      const current = requireSession("Browsing the Mac's folders");
+      // A Mac that predates `project/*` answers with an error, not a list.
+      const value = await current.rpc
+        .request("project/quickLocations", {} as unknown as JsonValue)
+        .catch(() => null);
+      return quickFolders(value);
+    },
+    browseFolders: async (path) => {
+      const current = requireSession("Browsing the Mac's folders");
+      const requested = (path ?? "").trim();
+      const params: Record<string, JsonValue> = requested ? { path: requested } : {};
+      const value = await current.rpc.request("project/listDirectory", params as unknown as JsonValue);
+      return folderListing(value);
+    },
+    createFolder: async (parentPath, name) => {
+      const current = requireSession("Making a folder on the Mac");
+      const value = await current.rpc.request("project/createDirectory", {
+        parentPath: parentPath.trim(),
+        name: name.trim(),
+      } as unknown as JsonValue);
+      const created = createdFolderPath(value);
+      if (!created) throw new Error("The Mac did not report the folder it made.");
+      return created;
     },
     startThread: async (options = {}) => {
       const current = requireSession("Starting a task");

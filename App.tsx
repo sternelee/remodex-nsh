@@ -20,6 +20,12 @@ import { Button, DiffView, Editor, Input, Select, TextView, Toggle } from "nsh/b
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
 import { trustedMacName } from "./src/client/profile";
+import type { FolderListing, QuickFolder } from "./src/ui/phone-projects";
+import {
+  folderChoiceLabel,
+  matchFolderEntries,
+  shortFolderPath,
+} from "./src/ui/phone-projects";
 import { isJsonObject, type JsonValue } from "./src/core/json";
 import {
   alertToClose,
@@ -470,6 +476,12 @@ const phoneWorktreeBranch = signal("");
 /** The new-task card in the phone sidebar, and the folder it will start in. */
 const phoneNewTask = signal(false);
 const phoneNewCwd = signal("");
+/** The Mac folder picker, opened from the new-task card. */
+const phoneFolderOpen = signal(false);
+const phoneFolderListing = signal<FolderListing | null>(null);
+const phoneQuickFolders = signal<QuickFolder[]>([]);
+const phoneFolderQuery = signal("");
+const phoneNewFolder = signal("");
   // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
   const phoneGoal = signal<PhoneThreadGoal | null>(null);
   const phoneGoalObjective = signal("");
@@ -1278,6 +1290,75 @@ const phoneNewCwd = signal("");
     return seen;
   }
 
+  /**
+   * The Mac's home folder, learned from its own shortcuts. The phone never
+   * assumes a user name, and paths stay fully qualified until it knows one.
+   */
+  function phoneHomeDir(): string | null {
+    const home = phoneQuickFolders().find((folder) => folder.id === "home");
+    return home ? home.path : null;
+  }
+
+  /** Opens the Mac's folder picker, starting wherever the card already points. */
+  async function openPhoneFolderPicker(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    phoneFolderOpen.set(true);
+    phoneFolderQuery.set("");
+    phoneNewFolder.set("");
+    busy.set(true);
+    try {
+      const [folders, listing] = await Promise.all([
+        active.quickFolders(),
+        active.browseFolders(phoneNewCwd().trim() || null),
+      ]);
+      phoneQuickFolders.set(folders);
+      phoneFolderListing.set(listing);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Walks the picker into `path` (or back up, when it is the parent). */
+  async function browsePhoneFolder(path: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      phoneFolderListing.set(await active.browseFolders(path));
+      phoneFolderQuery.set("");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Makes a folder in the one the picker is showing, and goes into it. */
+  async function createPhoneFolder(): Promise<void> {
+    const active = phone();
+    const listing = phoneFolderListing();
+    const name = phoneNewFolder().trim();
+    if (!active || !listing) return;
+    if (!name) {
+      phoneNotice.set("Name the folder first.");
+      return;
+    }
+    busy.set(true);
+    try {
+      const created = await active.createFolder(listing.path, name);
+      phoneNewFolder.set("");
+      phoneNotice.set(`Made ${created} on the Mac.`);
+      phoneFolderListing.set(await active.browseFolders(created));
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   /** Starts a new Codex task on the Mac and opens it here. */
   async function startPhoneTask(): Promise<void> {
     const active = phone();
@@ -1292,6 +1373,7 @@ const phoneNewCwd = signal("");
       }
       phoneNewTask.set(false);
       phoneNewCwd.set("");
+      phoneFolderOpen.set(false);
       await refreshPhoneThreads(true);
       await openPhoneThread({ id: created.threadId, title: created.title });
       phoneNotice.set(`Started ${created.title ?? created.threadId}.`);
@@ -3755,7 +3837,86 @@ const phoneNewCwd = signal("");
                     placeholder="/Users/you/project"
                     onChange={(event: { value: string }) => phoneNewCwd.set(event.value)}
                   />
-                  <ActionButton label="Start task" onPress={() => void startPhoneTask()} disabled={busy()} />
+                  <Text class="text-[11px] text-muted-foreground">
+                    {`Starts in ${folderChoiceLabel(phoneNewCwd(), phoneHomeDir())}.`}
+                  </Text>
+                  <View class="flex-row flex-wrap gap-2">
+                    <ActionButton
+                      label={phoneFolderOpen() ? "Close folders" : "Choose on the Mac"}
+                      onPress={() =>
+                        phoneFolderOpen() ? phoneFolderOpen.set(false) : void openPhoneFolderPicker()
+                      }
+                      disabled={busy()}
+                    />
+                    <ActionButton label="Start task" onPress={() => void startPhoneTask()} disabled={busy()} />
+                  </View>
+                  {phoneFolderOpen() ? (
+                    <View class="gap-2 rounded-(--radius) border border-border bg-muted p-2">
+                      {phoneQuickFolders().length ? (
+                        <View class="flex-row flex-wrap gap-1">
+                          {phoneQuickFolders().map((folder) => (
+                            <ActionButton
+                              label={folder.label}
+                              onPress={() => void browsePhoneFolder(folder.path)}
+                              disabled={busy()}
+                            />
+                          ))}
+                        </View>
+                      ) : null}
+                      <Text class="font-mono text-[11px] text-muted-foreground">
+                        {shortFolderPath(phoneFolderListing()?.path ?? "", phoneHomeDir()) || "…"}
+                      </Text>
+                      <View class="flex-row flex-wrap gap-1">
+                        {phoneFolderListing()?.parentPath ? (
+                          <ActionButton
+                            label="Up one level"
+                            onPress={() => void browsePhoneFolder(phoneFolderListing()!.parentPath as string)}
+                            disabled={busy()}
+                          />
+                        ) : null}
+                        <ActionButton
+                          label="Use this folder"
+                          onPress={() => {
+                            const listing = phoneFolderListing();
+                            if (!listing) return;
+                            phoneNewCwd.set(listing.path);
+                            phoneFolderOpen.set(false);
+                          }}
+                          disabled={busy() || !phoneFolderListing()}
+                        />
+                      </View>
+                      <Input
+                        value={phoneFolderQuery()}
+                        placeholder="Filter folders"
+                        returnKeyType="done"
+                        onChange={(event: { value: string }) => phoneFolderQuery.set(event.value)}
+                      />
+                      {matchFolderEntries(phoneFolderListing()?.entries ?? [], phoneFolderQuery()).map((entry) => (
+                        <View class="flex-row items-center justify-between gap-2">
+                          <Text class="flex-1 text-sm text-foreground">{entry.name}</Text>
+                          <ActionButton
+                            label="Open"
+                            onPress={() => void browsePhoneFolder(entry.path)}
+                            disabled={busy()}
+                          />
+                        </View>
+                      ))}
+                      {matchFolderEntries(phoneFolderListing()?.entries ?? [], phoneFolderQuery()).length === 0 ? (
+                        <Text class="text-[11px] text-muted-foreground">No folders here.</Text>
+                      ) : null}
+                      <Input
+                        value={phoneNewFolder()}
+                        placeholder="New folder name"
+                        returnKeyType="done"
+                        onChange={(event: { value: string }) => phoneNewFolder.set(event.value)}
+                      />
+                      <ActionButton
+                        label="Make folder"
+                        onPress={() => void createPhoneFolder()}
+                        disabled={busy() || !phoneNewFolder().trim()}
+                      />
+                    </View>
+                  ) : null}
                 </View>
               ) : null}
               {phoneArchived() ? (

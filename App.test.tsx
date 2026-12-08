@@ -148,6 +148,34 @@ test("the pair screen lists the trusted Macs and offers switch and forget", asyn
   expect(texts).toContain("wss://relay.remodex.dev");
 });
 
+test("a new task can start in a folder picked on the Mac", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.press("New task");
+  await app.press("Choose on the Mac");
+  await app.waitUntil(() => app.texts().some((text) => text === "Make folder"));
+
+  // The Mac's shortcuts are offered, and filtering narrows the folders inside.
+  const opened = app.texts();
+  expect(opened).toContain("Home");
+  expect(opened).toContain("Documents");
+  await app.type("Filter folders", "Devel");
+  await app.press("Open");
+  await app.waitUntil(() => app.texts().some((text) => text === "~/Developer"));
+  await app.type("Filter folders", "remod");
+  await app.press("Open");
+  await app.waitUntil(() => app.texts().some((text) => text === "~/Developer/remodex"));
+  await app.press("Use this folder");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text === "Starts in ~/Developer/remodex."),
+  );
+  // Choosing a folder closes the picker and leaves the card pointing at it.
+  expect(app.texts()).toContain("Choose on the Mac");
+});
+
 test("a Mac can be renamed on the phone without renaming the Mac", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

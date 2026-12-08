@@ -1953,3 +1953,65 @@ test("pins are remembered by the phone, not the Mac", async () => {
   expect(relaunched.pinnedThreadIds()).toEqual(["thread_b"]);
   expect(store.current()?.pinnedThreadIds).toEqual(["thread_b"]);
 });
+
+test("the phone walks the Mac's folders and makes one when it needs to", async () => {
+  const { bridge, controller, codex } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  const quick = controller.quickFolders();
+  await waitFor(() => codex.sent.length > 0 && codex.lastRequest().method === "project/quickLocations");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { locations: [{ id: "home", label: "Home", path: "/Users/me" }] },
+  });
+  expect(await quick).toEqual([{ id: "home", label: "Home", path: "/Users/me" }]);
+
+  // A named folder is asked for as given; no folder asks for the Mac's own.
+  const listing = controller.browseFolders("/Users/me/app");
+  await waitFor(() => codex.sent.length > 0 && codex.lastRequest().method === "project/listDirectory");
+  expect((codex.lastRequest().params as Record<string, unknown>).path).toBe("/Users/me/app");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: {
+      path: "/Users/me/app",
+      parentPath: "/Users/me",
+      entries: [{ name: "src", path: "/Users/me/app/src", isSymlink: false }],
+    },
+  });
+  expect(await listing).toEqual({
+    path: "/Users/me/app",
+    parentPath: "/Users/me",
+    entries: [{ name: "src", path: "/Users/me/app/src" }],
+  });
+
+  const beforeRoot = codex.sent.length;
+  const root = controller.browseFolders(null);
+  await waitFor(() => codex.sent.length > beforeRoot);
+  expect(codex.lastRequest().params).toEqual({});
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { path: "/Users/me", entries: [] } });
+  expect((await root)?.path).toBe("/Users/me");
+
+  // Making a folder reports the path the Mac actually used.
+  const beforeCreate = codex.sent.length;
+  const created = controller.createFolder("/Users/me/app", " notes ");
+  await waitFor(() => codex.sent.length > beforeCreate);
+  expect(codex.lastRequest().params).toEqual({ parentPath: "/Users/me/app", name: "notes" });
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { path: "/Users/me/app/notes", parentPath: "/Users/me/app", name: "notes" },
+  });
+  expect(await created).toBe("/Users/me/app/notes");
+
+  // A Mac that answers without a path is an error, not an empty folder.
+  const beforeFailed = codex.sent.length;
+  const failed = controller.createFolder("/Users/me/app", "x");
+  await waitFor(() => codex.sent.length > beforeFailed);
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, result: { created: true } });
+  await expect(failed).rejects.toThrow("The Mac did not report the folder it made.");
+
+  controller.stop();
+  bridge.stop();
+});
