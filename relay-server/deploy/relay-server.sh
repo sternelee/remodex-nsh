@@ -285,7 +285,7 @@ drop_privileges() {
 prepare_dirs() {
     pid_dir="${RELAY_PID_FILE%/*}"
     log_dir="${RELAY_LOG_FILE%/*}"
-    if mkdir -p "$pid_dir" "$log_dir" 2>/dev/null; then
+    if mkdir -p "$pid_dir" "$log_dir" 2>/dev/null && [ -w "$pid_dir" ] && [ -w "$log_dir" ]; then
         if as_root && [ -n "$RELAY_USER" ] && [ "$RELAY_USER" != "root" ]; then
             chown -R "$RELAY_USER" "$pid_dir" "$log_dir" 2>/dev/null
         fi
@@ -397,8 +397,11 @@ cmd_stop() {
     info "$PROG stopped"
 }
 
+# `restart` stops with the current privileges (root can stop any instance) and
+# only then drops to RELAY_USER for the start, see main().
 cmd_restart() {
     cmd_stop
+    drop_privileges start
     cmd_start
 }
 
@@ -562,12 +565,12 @@ EOF
 load_env_file
 resolve_defaults
 
-case "${1-}" in
-    start|restart|run) drop_privileges "$@" ;;
-esac
-
 cmd="${1-}"
 [ $# -gt 0 ] && shift
+
+case "$cmd" in
+    start|run) drop_privileges "$cmd" "$@" ;;
+esac
 
 case "$cmd" in
     start)    cmd_start ;;

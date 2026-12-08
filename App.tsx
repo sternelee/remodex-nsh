@@ -8,6 +8,7 @@ import {
   Text,
   UrlScheme,
   View,
+  computed,
   effect,
   lifecycle,
   mount,
@@ -27,6 +28,15 @@ import {
 } from "./src/ui/phone-alerts";
 
 import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
+import {
+  contextStatusLine,
+  draftAfterCommand,
+  slashCommandChoices,
+  slashCommandHint,
+  slashCommandLabel,
+  slashCommandQuery,
+  type SlashCommand,
+} from "./src/ui/phone-commands";
 import { terminalViewLines } from "./src/ui/phone-terminal";
 import {
   bridgeInfoFrom,
@@ -427,6 +437,12 @@ function App() {
   const phoneGoalBudget = signal("");
   const phoneGoalBusy = signal(false);
   const phonePrompt = signal("");
+  /** The slash token under the caret, if the composer is mid-command. */
+  const phoneSlashQuery = computed(() => slashCommandQuery(phonePrompt()));
+  const phoneSlashChoices = computed(() => {
+    const query = phoneSlashQuery();
+    return query === null ? [] : slashCommandChoices(query);
+  });
   const phoneImage = signal("");
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
   const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
@@ -1763,6 +1779,45 @@ function App() {
       }
       phoneHasOlder.set(active.hasOlderTurns(selected.id));
       phoneNotice.set(added > 0 ? "Loaded older turns." : "No older turns left on the Mac.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /**
+   * Runs whatever the chosen command stands for. Actions go to the runtime; a
+   * prompt lands in the composer for the user to finish; a notice says where the
+   * surface already lives, which is better than a silent no-op.
+   */
+  async function chooseSlashCommand(command: SlashCommand): Promise<void> {
+    phonePrompt.set(draftAfterCommand(phonePrompt(), command));
+    const hint = slashCommandHint(command);
+    if (hint) {
+      phoneNotice.set(hint);
+      return;
+    }
+    const active = phone();
+    if (!active || command.kind !== "action" || !command.method) return;
+    const threadId = phoneSelected()?.id;
+    if (!threadId) {
+      phoneNotice.set("Open a task before running that command.");
+      return;
+    }
+    busy.set(true);
+    try {
+      if (command.method === "thread/compact/start") {
+        await active.compactThread(threadId);
+        phoneNotice.set("Compacting older context…");
+      } else if (command.method === "thread/fork") {
+        await active.request("thread/fork", { threadId });
+        await refreshPhoneThreads();
+        phoneNotice.set("Forked into a new task.");
+      } else {
+        const reply = await active.request(command.method, { threadId });
+        phoneNotice.set(contextStatusLine(reply));
+      }
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -3568,6 +3623,18 @@ function App() {
                       void searchPhoneFiles(event.value);
                     }}
                   />
+                  {phoneSlashChoices().length ? (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                      {phoneSlashChoices().map((command) => (
+                        <ActionButton
+                          label={slashCommandLabel(command)}
+                          onPress={() => void chooseSlashCommand(command)}
+                          disabled={busy()}
+                        />
+                      ))}
+                      <Text class="text-[10px] text-muted-foreground">{phoneSlashChoices()[0]?.subtitle ?? ""}</Text>
+                    </View>
+                  ) : null}
                   <View class="flex-row gap-2">
                     <ActionButton label="Send to Codex" onPress={() => void sendPhonePrompt()} disabled={busy()} />
                     <ActionButton label="Stop turn" onPress={() => void stopPhoneTurn()} disabled={busy()} />
