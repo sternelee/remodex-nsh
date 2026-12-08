@@ -2,3 +2,4 @@
 target/
 .pi
 relay-server/dist/
+.alma-snapshots

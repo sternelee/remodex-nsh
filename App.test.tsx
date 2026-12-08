@@ -103,6 +103,18 @@ test("switches to the phone role and pairs with a Mac", async () => {
   expect(texts).toContain("Account");
 });
 
+test("accepts a manually pasted pairing payload", async () => {
+  const app = await open("./App.tsx");
+  await app.waitFor("This iPhone");
+  await app.press("This iPhone");
+  await app.waitFor("Pair with a Mac");
+  await app.type("Pairing payload", "invalid payload");
+  expect(app.value("Pairing payload")).toBe("invalid payload");
+  expect((app.layout("Pairing payload")?.height ?? 0) >= 60).toBe(true);
+  await app.press("Pair with Mac");
+  expect(app.value("Pairing payload")).toBe("invalid payload");
+});
+
 test("the account screen carries the composer defaults", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

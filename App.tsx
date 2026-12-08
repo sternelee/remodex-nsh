@@ -3679,8 +3679,10 @@ const phoneNewFolder = signal("");
               onChange={(event: { value: string }) => settingsDraft.update((draft) => ({ ...draft, relayUrl: event.value }))}
               language="plaintext"
               lineNumbers={false}
+              folding={false}
               softWrap
               class="h-10 rounded-(--radius) border border-border bg-muted"
+              classes={{ content: "px-2 py-2" }}
             />
             <Text class="text-[11px] text-muted-foreground">
               Session {shortSessionId(settingsDraft().sessionId)}
@@ -3695,8 +3697,10 @@ const phoneNewFolder = signal("");
               onChange={(event: { value: string }) => settingsDraft.update((draft) => ({ ...draft, displayName: event.value }))}
               language="plaintext"
               lineNumbers={false}
+              folding={false}
               softWrap
               class="h-10 rounded-(--radius) border border-border bg-muted"
+              classes={{ content: "px-2 py-2" }}
             />
             <Text class="text-[11px] text-muted-foreground">
               Workspace: {settingsDraft().workspaceDir ?? "not set"}
@@ -5235,11 +5239,13 @@ const phoneNewFolder = signal("");
         ))}
         {card("Pair with a Mac", "Paste the pairing payload shown in Remodex on the Mac.", (
           <View class="gap-2">
-            <Editor
+            <Input
+              accessibilityLabel="Pairing payload"
+              class="min-h-24 rounded-(--radius) border border-border bg-muted p-2 text-white placeholder:text-muted-foreground"
               value={phonePaste()}
-              language="plaintext"
-              lineNumbers={false}
-              softWrap={true}
+              multiline
+              autoCapitalize="none"
+              autoCorrect={false}
               placeholder='{"v":2,"relay":"wss://...","sessionId":"..."}'
               onChange={(event: { value: string }) => phonePaste.set(event.value)}
             />
