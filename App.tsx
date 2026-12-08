@@ -138,6 +138,7 @@ import { threadIdFromLink } from "./src/ui/phone-links";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
 import type { TrustedMacRecord } from "./src/client/profile";
+import type { PhoneComposerDefaults } from "./src/ui/phone-controller";
 import { revokeSummary } from "./src/bridge/trusted-devices";
 import type { TrustedDeviceRow } from "./src/bridge/trusted-devices";
 import {
@@ -786,6 +787,39 @@ function App() {
     phoneSnapshot.set(active.snapshot());
     phoneMacs.set(active.trustedMacs());
     phoneActiveMac.set(active.activeMacId());
+    refreshPhoneDefaults();
+  }
+
+  /** The composer defaults this phone applies to tasks with no stored settings. */
+  const phoneComposerDefaults = signal<PhoneComposerDefaults>({
+    model: "",
+    effort: "",
+    serviceTier: "default",
+    accessMode: "on-request",
+  });
+  /** Model and effort typed for the composer defaults, before Save. */
+  const phoneDefaultsDraft = signal<{ model: string; effort: string }>({ model: "", effort: "" });
+
+  /** Reads the composer defaults and seeds the draft from them. */
+  function refreshPhoneDefaults(): void {
+    const active = phone();
+    if (!active) return;
+    const defaults = active.composerDefaults();
+    phoneComposerDefaults.set(defaults);
+    phoneDefaultsDraft.set({ model: defaults.model, effort: defaults.effort });
+  }
+
+  /** Saves one composer-default field; the Mac does not store these. */
+  async function savePhoneDefaults(patch: Partial<PhoneComposerDefaults>): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      const next = await active.setComposerDefaults(patch);
+      phoneComposerDefaults.set(next);
+      phoneNotice.set("Saved the defaults new tasks start from.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /** Points the phone at another trusted Mac and reconnects to it. */
@@ -3596,6 +3630,68 @@ function App() {
 
           {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (
             <DetailList rows={phoneUsageRows()} />
+          ))}
+
+          {card("Composer defaults", "What a new task starts with; the Mac keeps no copy.", (
+            <View class="gap-2">
+              <DetailList
+                rows={[
+                  { label: "Model", value: phoneComposerDefaults().model || "runtime default", mono: true, tone: "neutral" },
+                  { label: "Reasoning", value: phoneComposerDefaults().effort || "runtime default", mono: false, tone: "neutral" },
+                  { label: "Speed", value: phoneComposerDefaults().serviceTier === "fast" ? "Fast" : "Standard", mono: false, tone: "neutral" },
+                  { label: "Access", value: phoneComposerDefaults().accessMode, mono: false, tone: "neutral" },
+                ]}
+              />
+              <Editor
+                value={phoneDefaultsDraft().model}
+                language="plaintext"
+                lineNumbers={false}
+                placeholder="Model id, e.g. gpt-5.2-codex"
+                onChange={(event: { value: string }) =>
+                  phoneDefaultsDraft.set({ ...phoneDefaultsDraft(), model: event.value })
+                }
+              />
+              <Editor
+                value={phoneDefaultsDraft().effort}
+                language="plaintext"
+                lineNumbers={false}
+                placeholder="Reasoning effort, e.g. medium"
+                onChange={(event: { value: string }) =>
+                  phoneDefaultsDraft.set({ ...phoneDefaultsDraft(), effort: event.value })
+                }
+              />
+              <View class="flex-row gap-2">
+                <ActionButton
+                  label="Save model and effort"
+                  onPress={() =>
+                    void savePhoneDefaults({
+                      model: phoneDefaultsDraft().model,
+                      effort: phoneDefaultsDraft().effort,
+                    })
+                  }
+                  disabled={busy()}
+                />
+                <ActionButton
+                  label={phoneComposerDefaults().serviceTier === "fast" ? "Use standard speed" : "Use fast speed"}
+                  onPress={() =>
+                    void savePhoneDefaults({
+                      serviceTier: phoneComposerDefaults().serviceTier === "fast" ? "default" : "fast",
+                    })
+                  }
+                  disabled={busy()}
+                />
+              </View>
+              <View class="flex-row flex-wrap gap-2">
+                {ACCESS_MODE_OPTIONS.map((option) => (
+                  <ActionButton
+                    label={option.label}
+                    active={phoneComposerDefaults().accessMode === option.value}
+                    onPress={() => void savePhoneDefaults({ accessMode: option.value })}
+                    disabled={busy()}
+                  />
+                ))}
+              </View>
+            </View>
           ))}
 
           {card(

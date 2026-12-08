@@ -160,6 +160,55 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   second.stop();
 });
 
+test("composer defaults feed new tasks and leave stored settings alone", async () => {
+  const { relay, bridge, controller, store } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  // Nothing saved yet: a fresh task carries no model and the default access.
+  expect(controller.composerDefaults()).toEqual({
+    model: "",
+    effort: "",
+    serviceTier: "default",
+    accessMode: "on-request",
+  });
+  expect(controller.turnOptions("thread_new").model).toBe("");
+  expect(controller.accessMode("thread_new")).toBe("on-request");
+
+  const saved = await controller.setComposerDefaults({
+    model: "gpt-5.2-codex",
+    effort: "high",
+    serviceTier: "fast",
+    accessMode: "full-access",
+  });
+  expect(saved.model).toBe("gpt-5.2-codex");
+  const fresh = controller.turnOptions("thread_new");
+  expect(fresh.model).toBe("gpt-5.2-codex");
+  expect(fresh.effort).toBe("high");
+  expect(fresh.serviceTier).toBe("fast");
+  expect(controller.accessMode("thread_new")).toBe("full-access");
+
+  // A task the phone already configured keeps its own values.
+  controller.setTurnOptions("thread_known", { model: "gpt-5.1-codex", effort: "low", serviceTier: "default" });
+  expect(controller.turnOptions("thread_known").model).toBe("gpt-5.1-codex");
+  expect(controller.turnOptions("thread_known").effort).toBe("low");
+  expect(controller.turnOptions("thread_known").serviceTier).toBe("default");
+
+  // The defaults live on the phone, so a relaunch reads them back.
+  expect(store.current()?.composerDefaults?.model).toBe("gpt-5.2-codex");
+  const relaunched = createPhoneController({
+    store,
+    connector: relay.connector,
+    post: async () => ({ status: 404, body: { error: "session_unavailable" } }),
+    reconnect: false,
+  });
+  await relaunched.ready();
+  expect(relaunched.composerDefaults().effort).toBe("high");
+  expect(relaunched.composerDefaults().accessMode).toBe("full-access");
+  relaunched.stop();
+  controller.stop();
+  bridge.stop();
+});
+
 test("a malformed pairing payload is rejected without dropping the connection", async () => {
   const { bridge, controller } = await rig();
   const result = await controller.connect("not a pairing payload");

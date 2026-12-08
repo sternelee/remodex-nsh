@@ -182,6 +182,22 @@ export function defaultPhoneTurnOptions(): PhoneTurnOptions {
   return { serviceTier: "default", collaborationMode: "default", model: "", effort: "" };
 }
 
+/** Composer defaults the phone applies to tasks with no stored settings. */
+export interface PhoneComposerDefaults {
+  model: string;
+  effort: string;
+  serviceTier: "default" | "fast";
+  accessMode: PhoneAccessMode;
+}
+
+export function isPhoneAccessMode(value: unknown): value is PhoneAccessMode {
+  return value === "on-request" || value === "auto-review" || value === "full-access";
+}
+
+export function emptyComposerDefaults(): PhoneComposerDefaults {
+  return { model: "", effort: "", serviceTier: "default", accessMode: "on-request" };
+}
+
 export interface PhoneConnectResult {
   ok: boolean;
   message: string;
@@ -299,6 +315,12 @@ export interface PhoneUiController {
   ): Promise<string | null>;
   /** Fast/plan/model/effort the next `turn/start` from this phone carries. */
   turnOptions(threadId: string): PhoneTurnOptions;
+  /**
+   * Defaults the composer starts from on a task that has no stored settings,
+   * the way the iPhone's "Composer Defaults" settings are applied.
+   */
+  composerDefaults(): PhoneComposerDefaults;
+  setComposerDefaults(patch: Partial<PhoneComposerDefaults>): Promise<PhoneComposerDefaults>;
   /** The runtime permission mode the Mac will use for this task. */
   accessMode(threadId: string): PhoneAccessMode;
   /**
@@ -592,12 +614,54 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     models.set(threadId, created);
     return created;
   }
+  function composerDefaults(): PhoneComposerDefaults {
+    const stored = profile.composerDefaults;
+    const base = emptyComposerDefaults();
+    if (!stored) return base;
+    return {
+      model: typeof stored.model === "string" ? stored.model : base.model,
+      effort: typeof stored.effort === "string" ? stored.effort : base.effort,
+      serviceTier: stored.serviceTier === "fast" ? "fast" : "default",
+      accessMode: isPhoneAccessMode(stored.accessMode) ? stored.accessMode : base.accessMode,
+    };
+  }
+  /**
+   * A task keeps whatever the Mac reported for it; a task the phone has never
+   * touched starts from the composer defaults instead of blank options.
+   */
   function turnOptionsFor(threadId: string): PhoneTurnOptions {
-    return { ...(turnOptionsByThread.get(threadId) ?? defaultPhoneTurnOptions()) };
+    const defaults = composerDefaults();
+    const stored = turnOptionsByThread.get(threadId);
+    return {
+      serviceTier: stored?.serviceTier ?? defaults.serviceTier,
+      collaborationMode: stored?.collaborationMode ?? "default",
+      model: stored?.model ?? defaults.model,
+      effort: stored?.effort ?? defaults.effort,
+    };
   }
 
   function accessModeFor(threadId: string): PhoneAccessMode {
-    return accessModeByThread.get(threadId) ?? "on-request";
+    return accessModeByThread.get(threadId) ?? composerDefaults().accessMode;
+  }
+
+  /** Saves the defaults new tasks start from; unfinished tasks are untouched. */
+  async function setComposerDefaults(
+    patch: Partial<PhoneComposerDefaults>
+  ): Promise<PhoneComposerDefaults> {
+    await profileHydration;
+    const next: PhoneComposerDefaults = { ...composerDefaults() };
+    if (typeof patch.model === "string") next.model = patch.model.trim();
+    if (typeof patch.effort === "string") next.effort = patch.effort.trim();
+    if (patch.serviceTier === "fast" || patch.serviceTier === "default") {
+      next.serviceTier = patch.serviceTier;
+    }
+    if (isPhoneAccessMode(patch.accessMode)) {
+      next.accessMode = patch.accessMode;
+    }
+    profile = { ...profile, composerDefaults: next };
+    await store.save(profile).catch(() => undefined);
+    publish();
+    return { ...next };
   }
 
   /**
@@ -1737,6 +1801,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
     turnOptions: (threadId) => turnOptionsFor(threadId),
+    composerDefaults,
+    setComposerDefaults,
     setTurnOptions: (threadId, patch) => {
       const next = { ...turnOptionsFor(threadId), ...patch };
       if (next.collaborationMode === "plan" && !next.model.trim()) {

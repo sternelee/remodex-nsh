@@ -45,6 +45,15 @@ export interface PhoneProfile {
   pendingLoginCallback?: StoredLoginCallback;
   /** Tasks the user pinned in the sidebar, in pin order. */
   pinnedThreadIds?: string[];
+  /** Defaults the composer starts from on tasks with no stored settings. */
+  composerDefaults?: StoredComposerDefaults;
+}
+
+export interface StoredComposerDefaults {
+  model: string;
+  effort: string;
+  serviceTier: "default" | "fast";
+  accessMode: string;
 }
 
 export interface PhoneProfileStore {
@@ -70,6 +79,7 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
     pendingLogin?: unknown;
     pendingLoginCallback?: unknown;
     pinnedThreadIds?: unknown;
+    composerDefaults?: unknown;
   };
   if (typeof record.phoneDeviceId !== "string" || !record.phoneDeviceId.trim()) return null;
   if (!isStoredKeyPair(record.stored)) return null;
@@ -164,6 +174,16 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
       };
     }
   }
+  const defaults = record.composerDefaults;
+  if (defaults && typeof defaults === "object" && !Array.isArray(defaults)) {
+    const row = defaults as { model?: unknown; effort?: unknown; serviceTier?: unknown; accessMode?: unknown };
+    profile.composerDefaults = {
+      model: typeof row.model === "string" ? row.model : "",
+      effort: typeof row.effort === "string" ? row.effort : "",
+      serviceTier: row.serviceTier === "fast" ? "fast" : "default",
+      accessMode: typeof row.accessMode === "string" ? row.accessMode : "on-request",
+    };
+  }
   const pinned = record.pinnedThreadIds;
   if (Array.isArray(pinned)) {
     const ids = pinned.filter(
@@ -187,6 +207,7 @@ export function serializePhoneProfile(profile: PhoneProfile): string {
     pendingLogin: profile.pendingLogin ?? null,
     pendingLoginCallback: profile.pendingLoginCallback ?? null,
     pinnedThreadIds: profile.pinnedThreadIds ?? [],
+    composerDefaults: profile.composerDefaults ?? null,
   });
 }
 

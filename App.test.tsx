@@ -103,6 +103,24 @@ test("switches to the phone role and pairs with a Mac", async () => {
   expect(texts).toContain("Account");
 });
 
+test("the account screen carries the composer defaults", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Account");
+  await app.waitUntil(() => app.texts().some((text) => text === "Composer defaults"));
+  const texts = app.texts();
+  // The four defaults are visible before Save, and the access modes are one tap.
+  expect(texts).toContain("Model");
+  expect(texts).toContain("Reasoning");
+  expect(texts).toContain("Speed");
+  expect(texts).toContain("Access");
+  expect(texts).toContain("runtime default");
+  expect(texts).toContain("Save model and effort");
+  expect(texts).toContain("Use fast speed");
+});
+
 test("the pair screen lists the trusted Macs and offers switch and forget", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
