@@ -202,3 +202,20 @@ export function activityRunningLabel(entry: PhoneActivityEntry | null, now: numb
   const minutes = Math.floor(seconds / 60);
   return `${minutes}m ${seconds % 60}s`;
 }
+
+/**
+ * The sidebar sorts on a coarser signal than the row's badge: a task waiting
+ * for the user outranks one that merely finished, which outranks one that is
+ * still writing.
+ */
+export function sidebarBadgeFromActivity(
+  entry: PhoneActivityEntry | null,
+): "running" | "waitingOnUser" | "ready" | "failed" | null {
+  if (!entry) return null;
+  if (entry.approvalRequired || entry.userInputRequired) return "waitingOnUser";
+  if (entry.lastOutcome === "completed") return "ready";
+  if (entry.lastOutcome === "failed") return "failed";
+  if (entry.runtime === "active") return "running";
+  if (entry.runtime === "systemError") return "failed";
+  return null;
+}

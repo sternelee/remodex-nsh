@@ -308,3 +308,33 @@ test("the pairing screen scans a code and fills the payload field", async () => 
     app.texts().some((text) => text.includes("Read a pairing code for Studio Mac (preview)"))
   );
 });
+
+test("the phone sidebar groups tasks and moves a pinned row to its own section", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+
+  // The preview pins one task, so it lifts out of its project into Pinned.
+  expect(app.texts()).toContain("PINNED");
+  expect(app.texts()).toContain("REMODEX");
+  expect(app.texts()).toContain("Unpin");
+  expect(app.texts()).toContain("Pin");
+
+  // Activity flattens the sections into one ordered list.
+  await app.press("Activity");
+  await app.waitUntil(() => app.texts().some((text) => text === "ALL ACTIVITY"));
+  expect(app.texts()).toContain("Fix the flaky handshake test");
+
+  // Chats shows only projectless tasks, and both preview tasks have a project.
+  await app.press("Chats");
+  await app.waitUntil(() => !app.texts().some((text) => text === "ALL ACTIVITY"));
+  expect(app.texts().some((text) => text === "Draft the release notes")).toBe(false);
+
+  // Projects brings the grouped sections back.
+  await app.press("Projects");
+  await app.waitUntil(() => app.texts().some((text) => text === "Draft the release notes"));
+  expect(app.texts()).toContain("PINNED");
+});

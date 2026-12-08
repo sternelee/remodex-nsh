@@ -153,7 +153,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (536 nsh tests across 55 files, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (547 nsh tests across 60 files, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
@@ -241,6 +241,10 @@ grace expiry, resolve outcomes (200/400/401/403/404/409), pairing codes and push
   `commandExecution`, `plan`, `userInputPrompt`, `autoApprovalReview`, `subagentAction`).
 - `phone-controller.ts` owns pairing, reconnect, thread list/search, per-thread models, steering,
   interrupt, settings updates (`thread/settings/update`) and a bounded notification feed.
+- `phone-sidebar.ts` carries the iPhone sidebar's grouping rules verbatim: a pinned task pulls its
+  forks along, a managed worktree groups under the checkout it was cut from, projectless chats
+  (a missing `cwd`, a generated `~/Documents/Codex/<date>/<slug>`, or `<CODEX_HOME>/threads/<id>`)
+  leave the project sections, and running or waiting work sorts above newer idle work.
 - `phone-views.ts` is the pure presentation layer (rows, plan steps, status line, settings rows) so
   the screens can be asserted without a host.
 

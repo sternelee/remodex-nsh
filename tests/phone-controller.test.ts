@@ -9,7 +9,7 @@ import { createMemoryRelay } from "../src/client/memory-relay";
 import { createMemoryProfileStore } from "../src/client/profile";
 import type { JsonValue } from "../src/core/json";
 import { revertSummary } from "../src/ui/phone-revert";
-import { createPhoneController } from "../src/ui/phone-controller";
+import { createPhoneController, createPhoneProfile } from "../src/ui/phone-controller";
 import type { PairingScanner } from "../src/ui/phone-scanner";
 import { generateDeviceIdentity } from "../src/secure/keys";
 
@@ -1541,4 +1541,26 @@ test("a runtime without turn paging falls back to one thread/read", async () => 
   await reopened;
   controller.stop();
   bridge.stop();
+});
+
+test("pins are remembered by the phone, not the Mac", async () => {
+  const { relay, bridge, controller, store } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+  expect(controller.pinnedThreadIds()).toEqual([]);
+  expect(await controller.togglePinnedThread("thread_a")).toBe(true);
+  expect(await controller.togglePinnedThread("thread_b")).toBe(true);
+  expect(controller.pinnedThreadIds()).toEqual(["thread_a", "thread_b"]);
+
+  // A relaunch reads the same profile store, so the sections come back.
+  const relaunched = createPhoneController({
+    profile: await createPhoneProfile(store),
+    store,
+    connector: relay.connector,
+    post: async () => ({ status: 404, body: { error: "session_unavailable" } }),
+    reconnect: false,
+  });
+  expect(relaunched.pinnedThreadIds()).toEqual(["thread_a", "thread_b"]);
+  expect(await relaunched.togglePinnedThread("thread_a")).toBe(false);
+  expect(relaunched.pinnedThreadIds()).toEqual(["thread_b"]);
+  expect(store.current()?.pinnedThreadIds).toEqual(["thread_b"]);
 });

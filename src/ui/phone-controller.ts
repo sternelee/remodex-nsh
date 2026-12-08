@@ -230,6 +230,10 @@ export interface PhoneUiController {
   renameThread(threadId: string, name: string): Promise<string>;
   /** `thread/fork`; returns the new task's id and title when the Mac reports it. */
   forkThread(threadId: string): Promise<{ threadId: string | null; title: string | null }>;
+  /** The tasks the user pinned, in pin order; the sidebar keeps them together. */
+  pinnedThreadIds(): string[];
+  /** Pins or unpins a task and remembers the list on this phone. */
+  togglePinnedThread(threadId: string): Promise<boolean>;
   /** `thread/compact/start`: the app-server compacts this task's context. */
   compactThread(threadId: string): Promise<void>;
   /**
@@ -495,6 +499,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // Tasks the Mac archived or deleted while this phone was listening; the row
   // stays out of the list until a refresh says otherwise.
   const hiddenThreadIds = new Set<string>();
+  // Pinned tasks are a phone-side preference, kept next to the trusted Mac so a
+  // relaunch restores the same sidebar sections.
+  const pinnedIds: string[] = [...(profile.pinnedThreadIds ?? [])];
   // `model/list` runs once per connection; the catalog changes with the account,
   // not with the task, and the picker can force a refresh.
   let modelCatalog: PhoneModelOption[] = [];
@@ -801,6 +808,15 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     }
     identity = await importIdentity(profile.stored, profile.phoneDeviceId);
     return identity;
+  }
+
+  /** Drops a pin without writing the profile when the task was not pinned. */
+  async function forgetPin(threadId: string): Promise<void> {
+    const index = pinnedIds.indexOf(threadId);
+    if (index < 0) return;
+    pinnedIds.splice(index, 1);
+    profile = { ...profile, pinnedThreadIds: [...pinnedIds] };
+    await store.save(profile).catch(() => undefined);
   }
 
   async function rememberMac(pairing: PairingPayload): Promise<void> {
@@ -1533,6 +1549,19 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       await current.rpc.request(archived ? "thread/archive" : "thread/unarchive", {
         threadId,
       } as unknown as JsonValue);
+      // An archived task has no section to sit in, so its pin has nowhere to go.
+      if (archived) await forgetPin(threadId);
+    },
+    pinnedThreadIds: () => [...pinnedIds],
+    togglePinnedThread: async (threadId: string) => {
+      const target = threadId.trim();
+      if (!target) throw new Error("A task id is required to pin it.");
+      const index = pinnedIds.indexOf(target);
+      if (index >= 0) pinnedIds.splice(index, 1);
+      else pinnedIds.push(target);
+      profile = { ...profile, pinnedThreadIds: [...pinnedIds] };
+      await store.save(profile).catch(() => undefined);
+      return index < 0;
     },
     compactThread: async (threadId) => {
       const current = requireSession("Compacting the task");

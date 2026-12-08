@@ -38,10 +38,14 @@ import {
   phonePlanRows,
   phoneSettingLabels,
   phoneStatusLine,
-  phoneTaskGroups,
+  phoneTaskRows,
 } from "./src/ui/phone-views";
-import { activityBadge } from "./src/ui/phone-activity";
-import type { PhoneMessageRow, PhonePlanRow } from "./src/ui/phone-views";
+import {
+  sidebarActivityThreads,
+  sidebarThreadGroups,
+} from "./src/ui/phone-sidebar";
+import { activityBadge, sidebarBadgeFromActivity } from "./src/ui/phone-activity";
+import type { PhoneMessageRow, PhonePlanRow, PhoneTaskRow } from "./src/ui/phone-views";
 import {
   effortChoices,
   fastModeAvailable,
@@ -287,14 +291,20 @@ function NavButton(props: { label: string; active: boolean; onPress: () => void 
   );
 }
 
-function ActionButton(props: { label: string; onPress: () => void; disabled?: boolean }) {
+function ActionButton(props: { label: string; onPress: () => void; disabled?: boolean; active?: boolean }) {
   return (
     <Button
       disabled={props.disabled === true}
       onPress={props.onPress}
-      class="rounded-(--radius) bg-primary px-3 py-1.5"
+      class={
+        props.active === false
+          ? "rounded-(--radius) bg-muted px-3 py-1.5"
+          : "rounded-(--radius) bg-primary px-3 py-1.5"
+      }
     >
-      <Text class="text-sm text-primary-foreground">{props.label}</Text>
+      <Text class={props.active === false ? "text-sm text-foreground" : "text-sm text-primary-foreground"}>
+        {props.label}
+      </Text>
     </Button>
   );
 }
@@ -349,6 +359,10 @@ function App() {
     revertDiff: string;
   } | null>(null);
   const phoneSearch = signal("");
+  /** Activity / Projects / Chats, the three sidebar presentations. */
+  const phoneGroupMode = signal<"activity" | "projects" | "chats">("projects");
+  /** Pinned task ids, restored from the phone profile when the list loads. */
+  const phonePinned = signal<string[]>([]);
   const phoneSteer = signal("");
   const phoneModel = signal("");
   const phoneEffort = signal("");
@@ -701,6 +715,7 @@ function App() {
     try {
       const threads = await active.listThreads();
       phoneThreads.set(threads);
+      phonePinned.set(active.pinnedThreadIds());
       void syncPhoneActivity(threads);
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
@@ -829,6 +844,58 @@ function App() {
     const active = phone();
     if (!active) return null;
     return activityBadge(active.activity(threadId));
+  }
+
+  /** The sidebar's sort key for one row, from what the bridge last pushed. */
+  function phoneSidebarBadge(threadId: string) {
+    const active = phone();
+    return sidebarBadgeFromActivity(active ? active.activity(threadId) : null);
+  }
+
+  /**
+   * What the task card draws: one flat activity list, or the grouped sidebar
+   * with a Pinned section, project sections and projectless chats.
+   */
+  function phoneSidebarSections(): Array<{ id: string; label: string; rows: PhoneTaskRow[] }> {
+    const rows = phoneTaskRows(phoneThreads(), phoneSearch(), phoneActivityLabel);
+    const byId = new Map(rows.map((row) => [row.id, row]));
+    const visible = phoneThreads().filter((thread) => byId.has(thread.id));
+    const mode = phoneGroupMode();
+    const mode_ = mode === "activity" ? null : mode;
+    if (mode_ === null) {
+      const ordered = sidebarActivityThreads(visible, phoneSidebarBadge);
+      return ordered.length
+        ? [
+            {
+              id: "activity",
+              label: "All activity",
+              rows: ordered.map((thread) => byId.get(thread.id) as PhoneTaskRow),
+            },
+          ]
+        : [];
+    }
+    return sidebarThreadGroups(visible, {
+      pinnedThreadIds: phonePinned(),
+      scope: mode_,
+      badgeOf: phoneSidebarBadge,
+    }).map((group) => ({
+      id: group.id,
+      label: group.label,
+      rows: group.threads.map((thread) => byId.get(thread.id) as PhoneTaskRow),
+    }));
+  }
+
+  /** Pins a task to the top section, or drops it; the list is stored on the phone. */
+  async function togglePhonePin(threadId: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      const pinned = await active.togglePinnedThread(threadId);
+      phonePinned.set(active.pinnedThreadIds());
+      notice.set(pinned ? "Pinned to the top of the sidebar." : "Unpinned from the sidebar.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
   }
 
   /**
@@ -2785,7 +2852,27 @@ function App() {
                 placeholder="Search tasks…"
                 onChange={(event: { value: string }) => phoneSearch.set(event.value)}
               />
-              {phoneTaskGroups(phoneThreads(), phoneSearch(), phoneActivityLabel).map((group) => (
+              <View class="flex-row gap-2">
+                <ActionButton
+                  label="Activity"
+                  onPress={() => phoneGroupMode.set("activity")}
+                  disabled={busy()}
+                  active={phoneGroupMode() === "activity"}
+                />
+                <ActionButton
+                  label="Projects"
+                  onPress={() => phoneGroupMode.set("projects")}
+                  disabled={busy()}
+                  active={phoneGroupMode() === "projects"}
+                />
+                <ActionButton
+                  label="Chats"
+                  onPress={() => phoneGroupMode.set("chats")}
+                  disabled={busy()}
+                  active={phoneGroupMode() === "chats"}
+                />
+              </View>
+              {phoneSidebarSections().map((group) => (
                 <View class="gap-1">
                   <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{group.label}</Text>
                   {group.rows.map((thread) => (
@@ -2806,9 +2893,17 @@ function App() {
                         {thread.activityLabel ? (
                           <Text class="text-[10px] text-primary">{thread.activityLabel}</Text>
                         ) : null}
+                        {phonePinned().includes(thread.id) ? (
+                          <Text class="text-[10px] text-muted-foreground">Pinned</Text>
+                        ) : null}
                       </View>
                       <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>
                       <View class="flex-row gap-2">
+                        <ActionButton
+                          label={phonePinned().includes(thread.id) ? "Unpin" : "Pin"}
+                          onPress={() => void togglePhonePin(thread.id)}
+                          disabled={busy()}
+                        />
                         <ActionButton
                           label="Fork"
                           onPress={() => void forkPhoneThread({ id: thread.id, title: thread.title })}

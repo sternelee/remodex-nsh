@@ -38,6 +38,8 @@ export interface PhoneProfile {
   trustedMac?: TrustedMacRecord;
   pendingLogin?: StoredPendingLogin;
   pendingLoginCallback?: StoredLoginCallback;
+  /** Tasks the user pinned in the sidebar, in pin order. */
+  pinnedThreadIds?: string[];
 }
 
 export interface PhoneProfileStore {
@@ -60,6 +62,7 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
     trustedMac?: unknown;
     pendingLogin?: unknown;
     pendingLoginCallback?: unknown;
+    pinnedThreadIds?: unknown;
   };
   if (typeof record.phoneDeviceId !== "string" || !record.phoneDeviceId.trim()) return null;
   if (!isStoredKeyPair(record.stored)) return null;
@@ -126,6 +129,13 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
       };
     }
   }
+  const pinned = record.pinnedThreadIds;
+  if (Array.isArray(pinned)) {
+    const ids = pinned.filter(
+      (entry): entry is string => typeof entry === "string" && entry.trim().length > 0,
+    );
+    if (ids.length) profile.pinnedThreadIds = ids;
+  }
   return profile;
 }
 
@@ -137,6 +147,7 @@ export function serializePhoneProfile(profile: PhoneProfile): string {
     trustedMac: profile.trustedMac ?? null,
     pendingLogin: profile.pendingLogin ?? null,
     pendingLoginCallback: profile.pendingLoginCallback ?? null,
+    pinnedThreadIds: profile.pinnedThreadIds ?? [],
   });
 }
 

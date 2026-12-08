@@ -291,6 +291,8 @@ export function previewPhoneController(): PhoneUiController {
     archiveThread: async () => undefined,
     renameThread: async (_threadId, name) => name.trim(),
     forkThread: async () => ({ threadId: "preview-thread-fork", title: "Fork of a preview task" }),
+    pinnedThreadIds: () => ["preview-thread-1"],
+    togglePinnedThread: async () => true,
     compactThread: async () => undefined,
     followActivity: async () => undefined,
     unfollowActivity: async () => undefined,

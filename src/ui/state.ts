@@ -183,6 +183,8 @@ export interface ThreadSummary {
   automationSource: ThreadAutomationSource | null;
   /** The checkout a managed worktree was cut from, so its rows group under it. */
   worktreeOriginPath: string | null;
+  /** Set when this task was forked from another, so pins keep the family together. */
+  parentThreadId?: string | null;
   /** The settings the Mac will use on the next turn, as the bridge attaches them. */
   runtimeSettings: JsonValue | null;
 }
@@ -234,6 +236,7 @@ export function normalizeThreadList(value: JsonValue, now: number): ThreadSummar
       updatedLabel: updatedAt === null ? "" : formatRelativeAge(updatedAt, now),
       automationSource: threadAutomationSource(firstString(entry, ["threadSource"])),
       worktreeOriginPath: firstString(entry, ["worktreeOriginPath"]) || null,
+      parentThreadId: firstString(entry, ["parentThreadId", "forkedFromThreadId"]) || null,
       // A row without stored settings keeps whatever the composer already knows.
       runtimeSettings: isJsonObject(entry.runtimeSettings) ? entry.runtimeSettings : null,
     });
