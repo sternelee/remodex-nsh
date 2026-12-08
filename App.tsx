@@ -1789,6 +1789,16 @@ function App() {
     }
   }
 
+  /** Copies a row's body, which is the fastest way to reuse an answer on a phone. */
+  async function copyPhoneRow(row: { text: string }): Promise<void> {
+    try {
+      await Clipboard.writeText(row.text);
+      phoneNotice.set("Copied.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   /** Opens the file a review finding names, so the line is one tap away. */
   async function openPhoneFinding(finding: CodeCommentFinding): Promise<void> {
     await openPhoneFile(finding.file);
@@ -3563,6 +3573,11 @@ function App() {
                           {guardianRowNote(row.review) ? (
                             <Text class="text-[10px] text-muted-foreground">{guardianRowNote(row.review) ?? ""}</Text>
                           ) : null}
+                        </View>
+                      ) : null}
+                      {row.text && !row.streaming ? (
+                        <View class="flex-row gap-2">
+                          <ActionButton label="Copy text" onPress={() => void copyPhoneRow(row)} />
                         </View>
                       ) : null}
                       {row.path ? (
