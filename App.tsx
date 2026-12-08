@@ -35,6 +35,17 @@ import { queuedHint, queuedLabel, queuedRows } from "./src/ui/phone-queue";
 import { canRenderPatch, parsePatchFiles, patchSummaryLine } from "./src/ui/phone-diffs";
 import { parseMermaidFlow, segmentMarkdown } from "./src/ui/phone-mermaid";
 import {
+  canRemoveWorktree,
+  normalizeWorktreeBranch,
+  worktreeCreatedNotice,
+  worktreeLabel,
+  worktreePanelHint,
+  worktreeRemovedNotice,
+  worktreeRows as managedWorktreeRows,
+  worktreeStatusLine,
+  type WorktreeRow,
+} from "./src/ui/phone-worktrees";
+import {
   contextStatusLine,
   draftAfterCommand,
   slashCommandChoices,
@@ -409,7 +420,7 @@ function App() {
   const phoneArchivedRows = signal<ThreadSummary[]>([]);
   /** Repo the worktree cleanup card acts on, plus the rows it last listed. */
   const worktreeCwd = signal<string>("");
-  const worktreeRows = signal<Array<{ path: string; branch: string; isClean: boolean }>>([]);
+  const worktreeRows = signal<WorktreeRow[]>([]);
   /** Phones this Mac trusts; removing one revokes its pairing. */
   const pairedDevices = signal<TrustedDeviceRow[]>([]);
   const phoneSteer = signal("");
@@ -440,6 +451,9 @@ function App() {
 /** The task row whose actions are open, and the row being renamed inline. */
 const phoneRowMenu = signal("");
 const phoneRowRename = signal("");
+/** Managed checkouts for the open task, read from the Mac on demand. */
+const phoneWorktrees = signal<WorktreeRow[]>([]);
+const phoneWorktreeBranch = signal("");
   // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
   const phoneGoal = signal<PhoneThreadGoal | null>(null);
   const phoneGoalObjective = signal("");
@@ -717,20 +731,9 @@ const phoneRowRename = signal("");
       return;
     }
     try {
-      const result = (await active.request("git/listManagedWorktrees", { cwd } as unknown as JsonValue)) as {
-        worktrees?: unknown;
-      };
-      const rows = Array.isArray(result.worktrees) ? result.worktrees : [];
-      worktreeRows.set(
-        rows.map((row) => {
-          const entry = row as { path?: unknown; branch?: unknown; isClean?: unknown };
-          return {
-            path: typeof entry.path === "string" ? entry.path : "",
-            branch: typeof entry.branch === "string" ? entry.branch : "(detached)",
-            isClean: entry.isClean !== false,
-          };
-        }),
-      );
+      const result = await active.request("git/listManagedWorktrees", { cwd } as unknown as JsonValue);
+      const rows = managedWorktreeRows(result);
+      worktreeRows.set(rows);
       pushToolLine(`git/listManagedWorktrees → ${rows.length} worktree(s)`);
     } catch (error) {
       pushToolLine(
@@ -746,9 +749,12 @@ const phoneRowRename = signal("");
     const cwd = worktreeCwd().trim();
     if (!cwd) return;
     try {
-      await active.request("git/removeWorktreeSafely", { cwd, worktreePath: path } as unknown as JsonValue);
+      const result = await active.request("git/removeWorktreeSafely", {
+        cwd,
+        worktreePath: path,
+      } as unknown as JsonValue);
       worktreeRows.set(worktreeRows().filter((row) => row.path !== path));
-      pushToolLine(`removed ${path}`);
+      pushToolLine(worktreeRemovedNotice(result));
     } catch (error) {
       pushToolLine(`remove failed: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1382,6 +1388,67 @@ const phoneRowRename = signal("");
     }
   }
 
+  /** Managed checkouts under the open task's project, as the Mac reports them. */
+  async function refreshPhoneWorktrees(): Promise<void> {
+    const active = phone();
+    const open = phoneSelected();
+    if (!active || !open) return;
+    const cwd = phoneGitCwd() || modelThreadCwd(open.id);
+    try {
+      const value = await active.request("git/listManagedWorktrees", { cwd } as unknown as JsonValue);
+      phoneWorktrees.set(managedWorktreeRows(value));
+    } catch (error) {
+      phoneNotice.set(`Worktrees failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  async function createPhoneWorktree(): Promise<void> {
+    const branch = normalizeWorktreeBranch(phoneWorktreeBranch());
+    if (!branch) {
+      phoneNotice.set("Give the worktree a branch name first.");
+      return;
+    }
+    const active = phone();
+    const open = phoneSelected();
+    if (!active || !open) return;
+    const cwd = phoneGitCwd() || modelThreadCwd(open.id);
+    busy.set(true);
+    try {
+      const value = await active.request("git/createManagedWorktree", {
+        cwd,
+        branch,
+      } as unknown as JsonValue);
+      phoneNotice.set(worktreeCreatedNotice(value));
+      phoneWorktreeBranch.set("");
+      await refreshPhoneWorktrees();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Removal is only offered for a clean checkout; the Mac refuses the rest too. */
+  async function removePhoneWorktree(row: WorktreeRow): Promise<void> {
+    const active = phone();
+    const open = phoneSelected();
+    if (!active || !open || !canRemoveWorktree(row)) return;
+    const cwd = phoneGitCwd() || modelThreadCwd(open.id);
+    busy.set(true);
+    try {
+      const value = await active.request("git/removeWorktreeSafely", {
+        cwd,
+        worktreePath: row.path,
+      } as unknown as JsonValue);
+      phoneNotice.set(worktreeRemovedNotice(value));
+      await refreshPhoneWorktrees();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   /** Runs one toolbar action and streams its phase list while it works. */
   async function runPhoneGitAction(kind: TurnGitActionKind): Promise<void> {
     const active = requirePhoneLink("Git actions");
@@ -1772,6 +1839,9 @@ const phoneRowRename = signal("");
       phoneHasOlder.set(active.hasOlderTurns(thread.id));
       // Goals persist on the Mac, so the chip asks instead of guessing.
       await refreshPhoneGoal(thread.id);
+      // Worktrees belong to the project, so they are read after the task is open.
+      phoneWorktrees.set([]);
+      await refreshPhoneWorktrees();
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -3095,15 +3165,15 @@ const phoneRowRename = signal("");
             </View>
             {worktreeRows().map((row) => (
               <View class="gap-1 rounded-(--radius) border border-border bg-muted p-2">
-                <Text class="font-mono text-[11px] text-foreground">{row.path}</Text>
-                <Text class="text-[11px] text-muted-foreground">
-                  {row.branch}
-                  {row.isClean ? "" : " · uncommitted changes"}
+                <Text class="text-[11px] font-medium text-foreground">{worktreeLabel(row)}</Text>
+                <Text class="font-mono text-[10px] text-muted-foreground">{row.path}</Text>
+                <Text class={row.dirty ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
+                  {worktreeStatusLine(row)}
                 </Text>
                 <ActionButton
                   label="Remove worktree"
                   onPress={() => void removeManagedWorktree(row.path)}
-                  disabled={busy()}
+                  disabled={busy() || !canRemoveWorktree(row)}
                 />
               </View>
             ))}
@@ -4035,6 +4105,40 @@ const phoneRowRename = signal("");
                         </View>
                       ) : null}
                       <ActionButton label="Refresh Git status" onPress={() => void refreshPhoneGit()} disabled={busy()} />
+                    </View>
+                  ))}
+
+                  {card("Worktrees", worktreePanelHint(phoneWorktrees()), (
+                    <View class="gap-2">
+                      {phoneWorktrees().map((row) => (
+                        <View class="gap-1 rounded-(--radius) border border-border bg-muted p-2">
+                          <View class="flex-row flex-wrap items-center gap-2">
+                            <Text class="text-[11px] font-medium text-foreground">{worktreeLabel(row)}</Text>
+                            <Text class={row.dirty ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
+                              {worktreeStatusLine(row)}
+                            </Text>
+                          </View>
+                          <Text class="font-mono text-[10px] text-muted-foreground">{row.path}</Text>
+                          <ActionButton
+                            label="Remove"
+                            onPress={() => void removePhoneWorktree(row)}
+                            disabled={busy() || !canRemoveWorktree(row)}
+                          />
+                        </View>
+                      ))}
+                      <ActionButton
+                        label="Refresh worktrees"
+                        onPress={() => void refreshPhoneWorktrees()}
+                        disabled={busy()}
+                      />
+                      <Editor
+                        value={phoneWorktreeBranch()}
+                        language="plaintext"
+                        lineNumbers={false}
+                        placeholder="New worktree branch, e.g. feature/login"
+                        onChange={(event: { value: string }) => phoneWorktreeBranch.set(event.value)}
+                      />
+                      <ActionButton label="New worktree" onPress={() => void createPhoneWorktree()} disabled={busy()} />
                     </View>
                   ))}
                   <Editor
