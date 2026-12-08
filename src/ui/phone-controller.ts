@@ -67,6 +67,7 @@ import {
   type PhoneModelOption,
 } from "./phone-models";
 import { decodeFileMatches, rankFileMatches, type PhoneFileMatch } from "./phone-files";
+import { withoutQueuedPrompt } from "./phone-queue";
 import {
   decodeOpencodeModels,
   isOpencodeThread,
@@ -472,6 +473,10 @@ export interface PhoneUiController {
   onNotification(handler: (method: string, params: JsonObject) => void): () => void;
   /** Prompts typed while a turn was running, drained by the next send. */
   queuedPrompts(threadId: string): string[];
+  /** Takes a queued prompt back out of the queue, for editing or steering. */
+  takeQueuedPrompt(threadId: string, index: number): string | null;
+  /** Drops a queued prompt the user no longer wants sent. */
+  dropQueuedPrompt(threadId: string, index: number): void;
   interruptTurn(threadId: string, turnId?: string): Promise<void>;
   accountLines(): Promise<Array<{ label: string; value: string }>>;
   /** Sign-in problems reported by `account/login/completed`, newest first. */
@@ -1996,7 +2001,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     sendPrompt: async (threadId, text) => {
       const current = requireSession("Sending");
       const model = models.get(threadId);
-      if (model?.isStreaming() && text.trim()) {
+      // A running turn owns the thread even between items, when no row is
+      // streaming: queueing on streaming alone would fire a second turn/start
+      // into a Mac that is still busy.
+      if (text.trim() && (model?.isRunning() || model?.isStreaming())) {
         const list = queued.get(threadId) ?? [];
         list.push(text.trim());
         queued.set(threadId, list);
@@ -2070,6 +2078,23 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       });
     },
     queuedPrompts: (threadId) => [...(queued.get(threadId) ?? [])],
+    takeQueuedPrompt: (threadId, index) => {
+      const list = queued.get(threadId) ?? [];
+      const next = withoutQueuedPrompt(list, index);
+      if (next === null) return null;
+      if (next.length) queued.set(threadId, next);
+      else queued.delete(threadId);
+      publish();
+      return list[index] ?? null;
+    },
+    dropQueuedPrompt: (threadId, index) => {
+      const list = queued.get(threadId) ?? [];
+      const next = withoutQueuedPrompt(list, index);
+      if (next === null) return;
+      if (next.length) queued.set(threadId, next);
+      else queued.delete(threadId);
+      publish();
+    },
     pendingRequests: () => (session ? session.pendingRequests() : []),
     request: (method: string, params?: JsonValue) => {
       if (!session || snapshot.state !== "encrypted") {

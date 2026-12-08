@@ -412,6 +412,48 @@ test("tasks load through the encrypted channel and prompts return a turn id", as
   bridge.stop();
 });
 
+test("a follow-up typed into a running task waits in the queue", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  // Opening the task is what gives the phone a model to judge "still running" by.
+  const opened = controller.threadModel("thread_a");
+  await waitFor(() => codex.sent.length > 0 && codex.lastRequest().method === "thread/turns/list");
+  const turnsRequest = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: turnsRequest.id, result: { data: [] } });
+  await waitFor(() => codex.lastRequest().method === "thread/read");
+  const readRequest = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: readRequest.id, result: { thread: { id: "thread_a", title: "Refactor" } } });
+  const model = await opened;
+  expect(model.thread()?.title).toBe("Refactor");
+
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "thread/status/changed",
+    params: { threadId: "thread_a", status: { type: "running" } },
+  });
+  await waitFor(() => model.isRunning());
+
+  // No turn/start is fired into a busy runtime: the follow-up waits instead.
+  const before = codex.sent.length;
+  expect(await controller.sendPrompt("thread_a", "Then update the docs")).toBe(null);
+  expect(codex.sent.length).toBe(before);
+  expect(controller.queuedPrompts("thread_a")).toEqual(["Then update the docs"]);
+
+  // Taking one back hands the text over and clears the slot.
+  expect(controller.takeQueuedPrompt("thread_a", 0)).toBe("Then update the docs");
+  expect(controller.queuedPrompts("thread_a")).toEqual([]);
+  expect(controller.takeQueuedPrompt("thread_a", 9)).toBe(null);
+
+  await controller.sendPrompt("thread_a", "Also the changelog");
+  expect(controller.queuedPrompts("thread_a")).toEqual(["Also the changelog"]);
+  controller.dropQueuedPrompt("thread_a", 0);
+  expect(controller.queuedPrompts("thread_a")).toEqual([]);
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("disconnect clears the live session but keeps the remembered Mac", async () => {
   const { bridge, controller, store } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

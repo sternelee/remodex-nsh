@@ -31,6 +31,7 @@ import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-b
 import { planApprovalPrompt, type ProposedPlan } from "./src/ui/phone-proposed-plan";
 import { findingLabel, type CodeCommentFinding } from "./src/ui/phone-code-comments";
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
+import { queuedHint, queuedLabel, queuedRows } from "./src/ui/phone-queue";
 import {
   contextStatusLine,
   draftAfterCommand,
@@ -448,6 +449,8 @@ function App() {
   });
   const phoneImage = signal("");
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
+  /** Follow-ups the bridge is holding until the running turn settles. */
+  const phoneQueued = signal<string[]>([]);
   const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
   const phoneAccountRows = signal<DetailRow[]>([]);
   const phoneAccountAlert = signal("");
@@ -1886,6 +1889,7 @@ function App() {
         phoneNotice.set("Sent to Codex.");
       } else {
         phoneNotice.set("Queued until the running turn finishes.");
+        refreshPhoneFeed();
       }
       phonePrompt.set("");
       await openPhoneThread({ id: selected.id, title: selected.title } as ThreadSummary);
@@ -1894,6 +1898,53 @@ function App() {
     } finally {
       busy.set(false);
     }
+  }
+
+  /** Pulls a queued follow-up back into the composer so it can be rewritten. */
+  function editQueuedPrompt(index: number): void {
+    const active = phone();
+    const thread = phoneSelected();
+    if (!active || !thread) return;
+    const text = active.takeQueuedPrompt(thread.id, index);
+    if (text === null) return;
+    selectionHaptic();
+    phonePrompt.set(text);
+    refreshPhoneFeed();
+  }
+
+  /** Sends a queued follow-up into the running turn instead of waiting for it. */
+  async function steerQueuedPrompt(index: number): Promise<void> {
+    const active = phone();
+    const thread = phoneSelected();
+    if (!active || !thread) return;
+    const text = active.takeQueuedPrompt(thread.id, index);
+    if (text === null) return;
+    const running = lastTurnId();
+    if (!running) {
+      phonePrompt.set(text);
+      refreshPhoneFeed();
+      phoneNotice.set("That task is not running — the message is back in the composer.");
+      return;
+    }
+    busy.set(true);
+    try {
+      await active.steerTurn(thread.id, text, running);
+      phoneNotice.set("Steered the running turn.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+      refreshPhoneFeed();
+    }
+  }
+
+  function deleteQueuedPrompt(index: number): void {
+    const active = phone();
+    const thread = phoneSelected();
+    if (!active || !thread) return;
+    active.dropQueuedPrompt(thread.id, index);
+    selectionHaptic();
+    refreshPhoneFeed();
   }
 
   async function steerPhonePrompt(): Promise<void> {
@@ -2496,6 +2547,8 @@ function App() {
     if (!active) return;
     phoneFeed.set(active.notificationFeed().slice(0, 6));
     phonePending.set(active.pendingRequests());
+    const openThread = phoneSelected();
+    phoneQueued.set(openThread ? active.queuedPrompts(openThread.id) : []);
   }
 
   /** Photo-library picker: nsh exposes the library, not a camera capture API. */
@@ -3684,6 +3737,24 @@ function App() {
                       </View>
                     ) : null}
                   </View>
+                  {phoneQueued().length ? (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+                      <Text class="text-[11px] font-medium text-muted-foreground">
+                        {queuedLabel(phoneQueued()) ?? ""}
+                      </Text>
+                      {queuedRows(phoneQueued()).map((row) => (
+                        <View class="gap-1 rounded-(--radius) bg-muted p-2">
+                          <Text class="text-[11px] text-foreground">{row.preview}</Text>
+                          <View class="flex-row gap-2">
+                            <ActionButton label="Edit" onPress={() => editQueuedPrompt(row.index)} disabled={busy()} />
+                            <ActionButton label="Steer now" onPress={() => void steerQueuedPrompt(row.index)} disabled={busy()} />
+                            <ActionButton label="Delete" onPress={() => deleteQueuedPrompt(row.index)} disabled={busy()} />
+                          </View>
+                        </View>
+                      ))}
+                      <Text class="text-[10px] text-muted-foreground">{queuedHint(phoneQueued()) ?? ""}</Text>
+                    </View>
+                  ) : null}
                   <Editor
                     value={phonePrompt()}
                     language="plaintext"

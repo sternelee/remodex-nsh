@@ -315,6 +315,8 @@ export function previewPhoneController(): PhoneUiController {
       throw new Error(PHONE_PREVIEW_NOTICE);
     },
     queuedPrompts: () => [],
+    takeQueuedPrompt: () => null,
+    dropQueuedPrompt: () => undefined,
     steerTurn: async () => {
       throw new Error(PHONE_PREVIEW_NOTICE);
     },
