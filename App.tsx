@@ -62,6 +62,7 @@ import {
   type SlashCommand,
 } from "./src/ui/phone-commands";
 import { terminalViewLines } from "./src/ui/phone-terminal";
+import { feedbackMailtoUrl } from "./src/ui/phone-feedback";
 import { reviewTargetFromBranch, type CodexReviewTarget } from "./src/ui/phone-review";
 import {
   forkBranchName,
@@ -2149,6 +2150,10 @@ const phoneNewFolder = signal("");
     }
     busy.set(true);
     try {
+      if (command.method === "phone/feedback") {
+        await copyFeedbackEmail();
+        return;
+      }
       if (command.method === "review/start") {
         await startPhoneReview({ type: "uncommittedChanges" });
         return;
@@ -2680,6 +2685,33 @@ const phoneNewFolder = signal("");
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
       busy.set(false);
+    }
+  }
+
+  /**
+   * The original hands a prefilled `mailto:` to the mail app. nsh has no API to hand
+   * a URL to another app on iOS, so the same report is copied instead.
+   */
+  async function copyFeedbackEmail(): Promise<void> {
+    const current = snapshot();
+    const selected = phoneSelected();
+    const url = feedbackMailtoUrl({
+      errorMessage: current.lastError ?? phoneNotice(),
+      threadId: selected?.id ?? null,
+      connected: current.connectionStatus === "connected",
+      appLabel: `Remodex ${APP_VERSION} (${hostIsMobile ? "iPhone" : "Mac"})`,
+      cliVersion: (current as { bridgeVersion?: string | null }).bridgeVersion ?? null,
+      now: Date.now(),
+    });
+    try {
+      await Clipboard.writeText(url);
+      phoneNotice.set(
+        current.lastError || phoneNotice()
+          ? "Copied a feedback email with the last error. Paste it into a message to the developer."
+          : "Copied the developer's address. Describe what went wrong before sending it."
+      );
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
     }
   }
 
@@ -4971,6 +5003,13 @@ const phoneNewFolder = signal("");
               {HOW_IT_WORKS.map((line) => (
                 <Text class="text-[11px] text-muted-foreground">{line}</Text>
               ))}
+              <View class="flex-row flex-wrap gap-2">
+                <ActionButton
+                  label="Copy feedback email"
+                  onPress={() => void copyFeedbackEmail()}
+                  disabled={busy()}
+                />
+              </View>
               <DetailList
                 rows={[
                   { label: "Build", value: APP_VERSION, mono: true, tone: "neutral" },

@@ -77,8 +77,8 @@ export const SLASH_COMMANDS: SlashCommand[] = [
     token: "feedback",
     title: "Feedback",
     subtitle: "Share feedback on Remodex with the developer",
-    kind: "notice",
-    hint: "Feedback is sent from the Mac bridge's About card, which has the developer's address.",
+    kind: "action",
+    method: "phone/feedback",
   },
 ];
 
