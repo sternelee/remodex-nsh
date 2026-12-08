@@ -3,6 +3,7 @@
 
 import type { ThreadMessage, ThreadModel } from "../client/thread-model";
 import { parseProposedPlan, stripProposedPlan, type ProposedPlan } from "./phone-proposed-plan";
+import { parseCodeComments, type CodeCommentFinding } from "./phone-code-comments";
 import { messagePreview } from "../client/thread-model";
 import { projectTimeline } from "../client/timeline";
 import {
@@ -56,6 +57,8 @@ export interface PhoneMessageRow {
   activityPreview: string | null;
   /** The plan the runtime proposed in this row's body, when it proposed one. */
   plan: ProposedPlan | null;
+  /** Review findings embedded in this row's prose, worst first. */
+  findings: CodeCommentFinding[];
 }
 
 /** Whether a body already reads as a unified diff. */
@@ -133,10 +136,11 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
     // A plan arrives wrapped in its envelope; the card below carries it, so the
     // body would otherwise show the tags around it.
     const plan = parseProposedPlan(message.text);
+    const review = parseCodeComments(plan ? stripProposedPlan(message.text) : message.text);
     return {
       id: message.id,
       label: message.review ? guardianStatusTitle(message.review.status).toUpperCase() : label,
-      text: plan ? stripProposedPlan(message.text) || (details.length ? "" : "…") : message.text || (details.length ? "" : "…"),
+      text: review.text || (details.length || review.findings.length || plan ? "" : "…"),
       detail: details.length ? details.join(" · ") : null,
       format: phoneRowFormat(message),
       streaming: message.isStreaming,
@@ -149,6 +153,7 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
           ? compactActivityPreview(normalizedThinkingContent(message.text))
           : null,
       plan,
+      findings: review.findings,
     };
   });
 }

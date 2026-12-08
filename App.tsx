@@ -29,6 +29,7 @@ import {
 
 import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
 import { planApprovalPrompt, type ProposedPlan } from "./src/ui/phone-proposed-plan";
+import { findingLabel, type CodeCommentFinding } from "./src/ui/phone-code-comments";
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import {
   contextStatusLine,
@@ -1788,6 +1789,11 @@ function App() {
     }
   }
 
+  /** Opens the file a review finding names, so the line is one tap away. */
+  async function openPhoneFinding(finding: CodeCommentFinding): Promise<void> {
+    await openPhoneFile(finding.file);
+  }
+
   /** Hands a proposed plan back to Codex as the next prompt. */
   async function usePhonePlan(plan: ProposedPlan | null): Promise<void> {
     if (!plan) return;
@@ -3528,6 +3534,20 @@ function App() {
                             />
                             <ActionButton label="Copy plan" onPress={() => void copyPhonePlan(row.plan)} />
                           </View>
+                        </View>
+                      ) : null}
+                      {row.findings.length ? (
+                        <View class="gap-1">
+                          {row.findings.map((finding) => (
+                            <View class="gap-0.5 rounded-(--radius) border border-border bg-card p-2">
+                              <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
+                                {findingLabel(finding)}
+                              </Text>
+                              <Text class="text-xs font-medium text-foreground">{finding.title}</Text>
+                              <Text class="text-[11px] text-muted-foreground">{finding.body}</Text>
+                              <ActionButton label="Open file" onPress={() => void openPhoneFinding(finding)} />
+                            </View>
+                          ))}
                         </View>
                       ) : null}
                       {row.review ? (

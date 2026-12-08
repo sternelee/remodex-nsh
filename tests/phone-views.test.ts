@@ -96,3 +96,23 @@ test("a proposed plan leaves the message body and lands on the row", () => {
   expect(rows[0]?.text).toBe("Here is the shape of it:");
   expect(rows[0]?.text.includes("<proposed_plan>")).toBe(false);
 });
+
+test("review findings leave the prose and become cards, worst first", () => {
+  const rows = phoneMessageRows([
+    {
+      id: "m2",
+      threadId: "t1",
+      role: "assistant",
+      kind: "chat",
+      text: 'Two things.\n::code-comment{title="[P2] Slow" body="Quadratic." file="b.ts" start=2}\n::code-comment{title="[P1] Broken" body="It never closes." file="a.ts" start=7 end=9}',
+      createdAt: 1,
+      turnId: "turn_1",
+      itemId: "item_2",
+      isStreaming: false,
+      orderIndex: 0,
+    },
+  ]);
+  expect(rows[0]?.text).toBe("Two things.");
+  expect(rows[0]?.findings.length).toBe(2);
+  expect(rows[0]?.findings[0]?.title).toBe("Slow");
+});
