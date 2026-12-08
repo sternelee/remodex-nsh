@@ -201,6 +201,25 @@ export function previewPhoneController(): PhoneUiController {
       },
     ],
     startOpencodeThread: async () => "opencode:ses_preview",
+    piModels: async () => [
+      {
+        id: "pi/anthropic/claude-sonnet-4-5",
+        name: "Claude Sonnet 4.5",
+        provider: "anthropic",
+        modelId: "claude-sonnet-4-5",
+        tier: "reasoning",
+        contextWindow: 200_000,
+      },
+      {
+        id: "pi/openai/gpt-5.1-codex",
+        name: "GPT-5.1 Codex",
+        provider: "openai",
+        modelId: "gpt-5.1-codex",
+        tier: "reasoning",
+        contextWindow: 400_000,
+      },
+    ],
+    startPiThread: async () => "pi:preview-session",
     pets: async () => [
       {
         id: "custom:atlas",

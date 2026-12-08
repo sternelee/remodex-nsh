@@ -40,6 +40,13 @@ import {
 import type { ThreadMetaFileSystem } from "./thread-meta";
 import { createOpencodeRuntime } from "./opencode";
 import {
+  createPiHandler,
+  createPiRuntime,
+  createPiThreadStore,
+  PI_THREAD_STORE_FILE,
+} from "./pi";
+import type { PiSpawn } from "./pi-rpc";
+import {
   createPushNotificationTracker,
   createPushServiceClient,
 } from "./push";
@@ -370,6 +377,26 @@ export function createNshOpencodeServer(): () => Promise<{ baseUrl: string; clos
   };
 }
 
+/** `pi --mode rpc` in a checkout, adapted to the bridge's process surface. */
+export function createNshPiSpawn(): PiSpawn {
+  return (plan) => {
+    const child = spawn(plan.command, plan.args, {
+      cwd: plan.cwd,
+      stdin: "pipe",
+      lines: true,
+    });
+    return {
+      write: (text: string) => child.write(text),
+      kill: () => child.kill(),
+      onStdout: (handler: (chunk: string) => void) => child.on("stdout", handler),
+      onStderr: (handler: (chunk: string) => void) => child.on("stderr", handler),
+      onExit: (handler) =>
+        child.on("exit", (result: { code?: number | null; signal?: string | null; error?: string | null }) =>
+          handler({ code: result.code ?? null, signal: result.signal ?? null, error: result.error ?? null }),
+        ),
+    };
+  };
+}
 /** JSON over `fetch`, for the OpenCode REST surface. */
 export function createNshJsonRequest(): (input: {
   url: string;
@@ -994,6 +1021,27 @@ export async function startDesktopBridge(options: {
     request: createNshJsonRequest(),
     now,
   });
+  // Pi has no app-server: the bridge runs `pi --mode rpc` per thread and keeps
+  // its own registry of the threads it started (Pi knows sessions by id only).
+  const pi = createPiRuntime({
+    spawn: createNshPiSpawn(),
+    store: createPiThreadStore({
+      path: joinPath(dataDir, PI_THREAD_STORE_FILE),
+      read: async (path: string) => {
+        try {
+          return await readFile(path, "utf8");
+        } catch {
+          return null;
+        }
+      },
+      write: (path: string, text: string) => writeFile(path, text),
+      now,
+    }),
+    now,
+    notify: (method, params) => refs.session?.notifyPhone(method, params),
+    defaultCwd: () => homeDir,
+  });
+  const piHandler = createPiHandler(pi);
   const desktopHandoff = createDesktopHandoffController({
     request: (method, params, requestOptions) => threadRequest(method, params, requestOptions),
     openDesktop: async () => {
@@ -1127,6 +1175,8 @@ export async function startDesktopBridge(options: {
     },
     extraHandlers: [
       createGitHandler(git),
+      // Before the thread handler: it also answers `thread/name/set`.
+      piHandler,
       threadHandler,
       createTerminalHandler(terminal),
       createWorkspaceHandler(workspace, {
@@ -1163,6 +1213,7 @@ export async function startDesktopBridge(options: {
     liveMirrorStatus: () => liveMirror.status(),
     stop() {
       liveMirror.stop();
+      void pi.shutdown();
       session.stop();
       codex.shutdown();
     },

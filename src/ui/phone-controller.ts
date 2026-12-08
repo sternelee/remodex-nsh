@@ -52,6 +52,7 @@ import {
   type OpencodeModelOption,
   type OpencodeTier,
 } from "./phone-opencode";
+import { decodePiModels, piThreadStartParams, type PiModelOption } from "./phone-pi";
 import { decodePets, decodePet, type PetCatalogEntry } from "./pet-atlas";
 import {
   currentCallback,
@@ -234,6 +235,13 @@ export interface PhoneUiController {
    * the task.
    */
   opencodeModels(force?: boolean): Promise<OpencodeModelOption[]>;
+  /**
+   * The models the Mac's `pi` CLI offers. The Mac starts a Pi child to answer,
+   * so the phone asks once per session unless it forces a refresh.
+   */
+  piModels(force?: boolean): Promise<PiModelOption[]>;
+  /** Starts a task on Pi; the bridge keys the runtime off `runtimeProvider`. */
+  startPiThread(input: { cwd: string; modelId: string; effort?: string; title?: string }): Promise<string | null>;
   /**
    * Opens a task on OpenCode instead of Codex. The bridge needs the runtime
    * provider up front; there is no way to move an existing Codex task over.
@@ -479,7 +487,10 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let modelCatalog: PhoneModelOption[] = [];
   // OpenCode's catalogue is cached the same way: re-reading it starts or touches
   // the Mac's `opencode serve`, so it is read on demand and never on a timer.
-  let opencodeCatalog: OpencodeModelOption[] = [];  /** `null` until `collaborationMode/list` has answered once. */
+  let opencodeCatalog: OpencodeModelOption[] = [];
+  // Pi's catalog comes from a live `pi` child, so it is also read on demand.
+  let piCatalog: PiModelOption[] = [];
+  /** `null` until `collaborationMode/list` has answered once. */
   let planSupport: boolean | null = null;
   const accountAlerts: string[] = [];
   // The ChatGPT sign-in this phone is driving: the login Codex started and the
@@ -1271,8 +1282,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       }
       return [...opencodeCatalog];
     },
-    startOpencodeThread: async (input) => {
-      const current = requireSession("Starting an OpenCode task");
+    startOpencodeThread: async (input) => {      const current = requireSession("Starting an OpenCode task");
       const modelId = input.modelId.trim();
       if (!modelId) throw new Error("Choose an OpenCode model first.");
       const params = opencodeThreadStartParams({
@@ -1293,6 +1303,40 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
           ...turnOptionsFor(threadId),
           model: modelId,
           effort: input.variant ?? "",
+        });
+      }
+      return threadId || null;
+    },
+    piModels: async (force = false) => {
+      if (piCatalog.length && !force) return [...piCatalog];
+      const current = requireSession("Loading Pi models");
+      piCatalog = decodePiModels(
+        (await current.rpc.request("remodex/pi/models", {} as JsonValue)) as JsonValue
+      );
+      return [...piCatalog];
+    },
+    startPiThread: async (input) => {
+      const current = requireSession("Starting a Pi task");
+      const modelId = input.modelId.trim();
+      if (!modelId) throw new Error("Choose a Pi model first.");
+      const params = piThreadStartParams({
+        cwd: input.cwd,
+        modelId,
+        effort: input.effort,
+        title: input.title,
+      });
+      const reply = (await current.rpc.request("thread/start", params as unknown as JsonValue)) as JsonValue;
+      const thread = isJsonObject(reply) ? reply.thread : null;
+      if (!isJsonObject(thread)) return null;
+      const threadId = asTrimmedString(thread.id);
+      if (threadId) {
+        // A fresh Pi task starts on the model the phone picked, so the next turn
+        // keeps sending the `pi/<provider>/<model>` id the bridge expects.
+        lastModelByThread.set(threadId, modelId);
+        turnOptionsByThread.set(threadId, {
+          ...turnOptionsFor(threadId),
+          model: modelId,
+          effort: input.effort ?? "",
         });
       }
       return threadId || null;
