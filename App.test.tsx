@@ -323,6 +323,18 @@ test("the tools screen exposes git, pets, voice and push actions", async () => {
   }
 });
 
+test("the tools screen lists the command line", async () => {
+  const app = await openMac();
+  await app.press("Tools");
+  await app.waitUntil(() => app.texts().some((text) => text === "Command line"));
+  const texts = app.texts().join("\n");
+  // The rows come from src/ui/cli-commands.ts, which mirrors the Rust binary.
+  for (const command of ["remodex up", "remodex status", "remodex reset-pairing", "remodex resume"]) {
+    expect(texts.includes(command)).toBe(true);
+  }
+  expect(texts.includes("cargo install --path ext/remodex-cli")).toBe(true);
+});
+
 test("the worktree card explains itself before it can list anything", async () => {
   const app = await openMac();
   await app.press("Tools");

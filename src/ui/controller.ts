@@ -21,6 +21,8 @@ export interface BridgeController {
   settings(): BridgeControllerSettings;
   snapshot(): BridgeSnapshot;
   pairingPayloadText(): string;
+  /** Records the task a human opened, so `remodex resume` can reopen it on the Mac. */
+  rememberThread(threadId: string, source?: string): void;
   /** Sends `thread/list` (or any read) to app-server; rejected when offline. */
   request(method: string, params?: JsonValue): Promise<JsonValue>;
   listThreads(): Promise<ThreadSummary[]>;
@@ -92,6 +94,7 @@ export function previewController(): BridgeController {
       sessionId: settings.sessionId,
       lastError: null,
     }),
+    rememberThread: () => undefined,
     pairingPayloadText: () =>
       JSON.stringify({
         v: 2,

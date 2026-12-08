@@ -85,6 +85,7 @@ import {
   phoneStatusLine,
   phoneTaskRows,
 } from "./src/ui/phone-views";
+import { CLI_COMMANDS, CLI_INSTALL_HINT } from "./src/ui/cli-commands";
 import {
   sidebarActivityThreads,
   sidebarThreadGroups,
@@ -590,6 +591,7 @@ const phoneNewCwd = signal("");
       selectedThread.set({ id: thread.id, title: thread.title, lines: [] });
       return;
     }
+    active.rememberThread(thread.id, "mac");
     busy.set(true);
     try {
       const read = await active.request("thread/read", { threadId: thread.id });
@@ -3266,6 +3268,23 @@ const phoneNewCwd = signal("");
             <ActionButton label="Start shell" onPress={() => void runBridgeMethod("terminal/start", {})} disabled={busy()} />
             <ActionButton label="Stop shell" onPress={() => void runBridgeMethod("terminal/stop", {})} disabled={busy()} />
             <ActionButton label="Shell status" onPress={() => void runBridgeMethod("terminal/status", {})} disabled={busy()} />
+          </View>
+        ))}
+        {card("Command line", CLI_INSTALL_HINT, (
+          <View class="gap-1">
+            {CLI_COMMANDS.map((entry) => (
+              <View class="gap-0.5">
+                <View class="flex-row items-center gap-2">
+                  <Text class="font-mono text-[11px] text-foreground">{entry.command}</Text>
+                  <ActionButton
+                    label="Copy"
+                    onPress={() => void Clipboard.writeText(entry.command).catch(() => undefined)}
+                    disabled={busy()}
+                  />
+                </View>
+                <Text class="text-[11px] text-muted-foreground">{entry.detail}</Text>
+              </View>
+            ))}
           </View>
         ))}
         {card("Bridge log", "Replies for the buttons above.", (

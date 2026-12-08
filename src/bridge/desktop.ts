@@ -779,6 +779,25 @@ export function mirrorFromCodexFrame(
   }
 }
 
+/** Files the CLI reads; they are the only cross-process state besides the plist. */
+export const PAIRING_STATE_FILE = "pairing-state.json";
+export const LAST_THREAD_FILE = "last-thread.json";
+
+export interface PairingState {
+  payload: string;
+  expiresAt: number;
+  relayUrl: string;
+  sessionId: string;
+  displayName: string;
+  macDeviceId: string;
+}
+
+export interface LastThreadState {
+  threadId: string;
+  source: string;
+  updatedAt: string;
+}
+
 export interface DesktopBridge {
   session: BridgeSession;
   settings: DesktopSettings;
@@ -788,6 +807,12 @@ export interface DesktopBridge {
   launchAgentStatus(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
   installLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
   removeLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
+  /** Rewrites the CLI's pairing file and returns the payload it holds. */
+  persistPairingState(): Promise<PairingState | null>;
+  /** Persists the newest pairing payload the UI showed, so `remodex up` sees it. */
+  rememberPairingState(payloadText: string): Promise<void>;
+  /** Records the task a human just opened, so `remodex resume` can reopen it. */
+  rememberThread(threadId: string, source?: string): Promise<void>;
   /** Live mirror of desktop-owned turns into phone notifications. */
   liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number };
   /** The phones this Mac trusts, for the paired-devices list. */
@@ -1203,16 +1228,74 @@ export async function startDesktopBridge(options: {
     ],
     onStatus: options.onStatus,
     onSecureError: options.onSecureError,
+    // `remodex resume` reopens the last task a human looked at, including from the phone.
+    onPhoneMessage: (raw: string) => {
+      try {
+        const parsed = JSON.parse(raw) as { method?: string; params?: { threadId?: string } };
+        if (parsed.method !== "thread/read" && parsed.method !== "turn/start") return;
+        const threadId = parsed.params?.threadId;
+        if (typeof threadId === "string" && threadId.trim()) {
+          void rememberThread(threadId, "phone");
+        }
+      } catch {
+        // Frames the bridge cannot parse are the router's problem, not the marker's.
+      }
+    },
   });
 
   refs.session = session;
   session.start();
+
+  /** Writes the payload the CLI prints; failures are not worth breaking a bridge start. */
+  async function writePairingState(payloadText: string): Promise<PairingState | null> {
+    try {
+      const payload = JSON.parse(payloadText) as {
+        relay?: string;
+        sessionId?: string;
+        expiresAt?: number;
+        displayName?: string;
+        macDeviceId?: string;
+      };
+      if (typeof payload.expiresAt !== "number") return null;
+      const state: PairingState = {
+        payload: payloadText,
+        expiresAt: payload.expiresAt,
+        relayUrl: payload.relay ?? settings.relayUrl,
+        sessionId: payload.sessionId ?? settings.sessionId,
+        displayName: payload.displayName ?? settings.displayName,
+        macDeviceId: payload.macDeviceId ?? "",
+      };
+      await writeFile(joinPath(dataDir, PAIRING_STATE_FILE), JSON.stringify(state, null, 2));
+      return state;
+    } catch {
+      return null;
+    }
+  }
+
+  void writePairingState(JSON.stringify(session.pairingPayload()));
+
+  /** Records the task a human opened; a missing marker is a nicety, not a failure. */
+  async function rememberThread(threadId: string, source: string): Promise<void> {
+    const trimmed = threadId.trim();
+    if (!trimmed) return;
+    const state: LastThreadState = { threadId: trimmed, source, updatedAt: new Date().toISOString() };
+    try {
+      await writeFile(joinPath(dataDir, LAST_THREAD_FILE), JSON.stringify(state, null, 2));
+    } catch {
+      // Ignore: resume is a convenience.
+    }
+  }
 
   return {
     session,
     settings,
     codexDescription: codex.describe(),
     gitRunner,
+    persistPairingState: () => writePairingState(JSON.stringify(session.pairingPayload())),
+    async rememberPairingState(payloadText: string) {
+      await writePairingState(payloadText);
+    },
+    rememberThread,
     launchAgentStatus: () => launchAgent.status(),
     installLaunchAgent: () => launchAgent.install(),
     removeLaunchAgent: () => launchAgent.uninstall(),

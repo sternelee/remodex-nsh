@@ -11,6 +11,7 @@ import { buildMacRegistrationMessage } from "../relay/registration";
 import type { MacRelayRegistration } from "../relay/registration";
 import { classifyRelayClose, shouldReconnectAfterClose } from "../relay/url";
 import type { RelayCloseReason } from "../relay/url";
+import type { PairingPayload } from "../secure/protocol";
 import type { IdentityWithKey } from "../secure/keys";
 import {
   createBridgeRouter,
@@ -114,6 +115,8 @@ export interface BridgeSession {
   readonly router: BridgeRouter;
   readonly secure: MacSecureTransport;
   pairingPayloadText(): string;
+  /** The pairing payload as data, so the CLI can hand it to `remodex up` readers. */
+  pairingPayload(): PairingPayload;
   start(): void;
   stop(): void;
   status(): BridgeStatus;
@@ -517,6 +520,7 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     router,
     secure,
     pairingPayloadText: () => JSON.stringify(secure.createPairingPayload(options.relayUrl)),
+    pairingPayload: () => secure.createPairingPayload(options.relayUrl),
     start() {
       // createRelayClient connects eagerly; start() only wires up status.
       publish();

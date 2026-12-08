@@ -74,7 +74,15 @@ export async function createLiveController(): Promise<BridgeController | null> {
         codexLaunchState: typeof status.codexLaunchState === "string" ? status.codexLaunchState : null,
       };
     },
-    pairingPayloadText: () => current?.session.pairingPayloadText() ?? "",
+    pairingPayloadText: () => {
+      const text = current?.session.pairingPayloadText() ?? "";
+      // Keep the CLI's file in step with the window the user is looking at.
+      if (text) void current?.rememberPairingState(text);
+      return text;
+    },
+    rememberThread: (threadId: string, source?: string) => {
+      void current?.rememberThread(threadId, source);
+    },
     request(method: string, params?: JsonValue): Promise<JsonValue> {
       if (!current) return Promise.reject(new Error("The bridge is not running."));
       return current.session.codexRequest(method, params);

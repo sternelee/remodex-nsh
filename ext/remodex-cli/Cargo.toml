@@ -1,0 +1,21 @@
+[package]
+name = "remodex-cli"
+version = "4.0.0"
+edition = "2024"
+publish = false
+description = "The `remodex` command: pairing, service control and thread resume for the Remodex bridge"
+license = "Apache-2.0"
+
+[workspace]
+
+[[bin]]
+name = "remodex"
+path = "src/main.rs"
+
+[lib]
+name = "remodex_cli"
+path = "src/lib.rs"
+
+[dependencies]
+qrcodegen = "1.8"
+serde_json = "1"
