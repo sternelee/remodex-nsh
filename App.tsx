@@ -437,6 +437,9 @@ function App() {
   // Runtime permissions travel with the task, so the picker follows the open one.
   const phoneAccess = signal<PhoneAccessMode>("on-request");
   const phoneRename = signal("");
+/** The task row whose actions are open, and the row being renamed inline. */
+const phoneRowMenu = signal("");
+const phoneRowRename = signal("");
   // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
   const phoneGoal = signal<PhoneThreadGoal | null>(null);
   const phoneGoalObjective = signal("");
@@ -1193,6 +1196,12 @@ function App() {
       label: group.label,
       rows: group.threads.map((thread) => byId.get(thread.id) as PhoneTaskRow),
     }));
+  }
+
+  /** Copies a task's session id, the handle the Mac's logs and threads use. */
+  async function copyPhoneSessionId(threadId: string): Promise<void> {
+    await Clipboard.writeText(threadId);
+    phoneNotice.set("Session id copied.");
   }
 
   /** Pins a task to the top section, or drops it; the list is stored on the phone. */
@@ -2323,6 +2332,7 @@ function App() {
       const selected = phoneSelected();
       if (selected?.id === thread.id) phoneSelected.set({ ...selected, title: stored });
       phoneRename.set("");
+      phoneRowRename.set("");
       await refreshPhoneThreads(true);
       phoneNotice.set(`Renamed to ${stored}.`);
     } catch (error) {
@@ -3547,45 +3557,87 @@ function App() {
                 <View class="gap-1">
                   <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{group.label}</Text>
                   {group.rows.map((thread) => (
-                    <View
-                      class="gap-1 rounded-(--radius) border border-border bg-card p-3"
-                      role="button"
-                      accessibilityLabel={thread.title}
-                      onPress={() => void openPhoneThread(thread)}
-                    >
-                      <View class="flex-row items-center gap-2">
-                        <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
-                        {thread.id.startsWith("pi:") ? (
-                          <Text class="text-[10px] text-muted-foreground">Pi</Text>
-                        ) : null}
-                        {thread.sourceLabel ? (
-                          <Text class="text-[10px] text-muted-foreground">{thread.sourceLabel}</Text>
-                        ) : null}
-                        {thread.activityLabel ? (
-                          <Text class="text-[10px] text-primary">{thread.activityLabel}</Text>
-                        ) : null}
-                        {phonePinned().includes(thread.id) ? (
-                          <Text class="text-[10px] text-muted-foreground">Pinned</Text>
+                    <View class="gap-1 rounded-(--radius) border border-border bg-card px-3 py-2">
+                      <View
+                        class="gap-1"
+                        role="button"
+                        accessibilityLabel={thread.title}
+                        onPress={() => void openPhoneThread(thread)}
+                      >
+                        <View class="flex-row flex-wrap items-center gap-2">
+                          <Text class="text-sm font-medium text-card-foreground">{thread.title}</Text>
+                          {thread.id.startsWith("pi:") ? (
+                            <Text class="text-[10px] text-muted-foreground">Pi</Text>
+                          ) : null}
+                          {thread.sourceLabel ? (
+                            <Text class="text-[10px] text-muted-foreground">{thread.sourceLabel}</Text>
+                          ) : null}
+                          {thread.activityLabel ? (
+                            <Text class="text-[10px] text-primary">{thread.activityLabel}</Text>
+                          ) : null}
+                          {phonePinned().includes(thread.id) ? (
+                            <Text class="text-[10px] text-muted-foreground">Pinned</Text>
+                          ) : null}
+                        </View>
+                        <View class="flex-row items-center gap-2">
+                          <Text class="text-[11px] text-muted-foreground">{thread.preview || "open"}</Text>
+                          <Text class="text-[10px] text-muted-foreground">{thread.updatedLabel}</Text>
+                        </View>
+                      </View>
+                      <View class="flex-row flex-wrap gap-2">
+                        <ActionButton
+                          label={phoneRowMenu() === thread.id ? "Close" : "More"}
+                          onPress={() => {
+                            phoneRowRename.set("");
+                            phoneRowMenu.set(phoneRowMenu() === thread.id ? "" : thread.id);
+                          }}
+                          disabled={busy()}
+                        />
+                        {phoneRowMenu() === thread.id ? (
+                          <View class="flex-row flex-wrap gap-2">
+                            <ActionButton
+                              label={phonePinned().includes(thread.id) ? "Unpin" : "Pin"}
+                              onPress={() => void togglePhonePin(thread.id)}
+                              disabled={busy()}
+                            />
+                            <ActionButton
+                              label="Rename"
+                              onPress={() => {
+                                phoneRename.set("");
+                                phoneRowRename.set(thread.id);
+                              }}
+                              disabled={busy()}
+                            />
+                            <ActionButton label="Copy id" onPress={() => void copyPhoneSessionId(thread.id)} />
+                            <ActionButton
+                              label="Fork"
+                              onPress={() => void forkPhoneThread({ id: thread.id, title: thread.title })}
+                              disabled={busy()}
+                            />
+                            <ActionButton
+                              label="Archive"
+                              onPress={() => void archivePhoneThread({ id: thread.id, title: thread.title }, true)}
+                              disabled={busy()}
+                            />
+                          </View>
                         ) : null}
                       </View>
-                      <Text class="text-[11px] text-muted-foreground">{thread.preview || thread.updatedLabel || "open"}</Text>
-                      <View class="flex-row gap-2">
-                        <ActionButton
-                          label={phonePinned().includes(thread.id) ? "Unpin" : "Pin"}
-                          onPress={() => void togglePhonePin(thread.id)}
-                          disabled={busy()}
-                        />
-                        <ActionButton
-                          label="Fork"
-                          onPress={() => void forkPhoneThread({ id: thread.id, title: thread.title })}
-                          disabled={busy()}
-                        />
-                        <ActionButton
-                          label="Archive"
-                          onPress={() => void archivePhoneThread({ id: thread.id, title: thread.title }, true)}
-                          disabled={busy()}
-                        />
-                      </View>
+                      {phoneRowRename() === thread.id ? (
+                        <View class="gap-1">
+                          <Editor
+                            value={phoneRename()}
+                            language="plaintext"
+                            lineNumbers={false}
+                            placeholder="New name for this task…"
+                            onChange={(event: { value: string }) => phoneRename.set(event.value)}
+                          />
+                          <ActionButton
+                            label="Save name"
+                            onPress={() => void renamePhoneThread({ id: thread.id, title: thread.title })}
+                            disabled={busy()}
+                          />
+                        </View>
+                      ) : null}
                     </View>
                   ))}
                 </View>

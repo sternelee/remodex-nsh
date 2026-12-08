@@ -227,8 +227,8 @@ test("archiving a preview task asks the Mac and clears the open task", async () 
   await app.press("Fix the flaky handshake test");
   await app.waitUntil(() => app.texts().some((text) => text === "Send to Codex"));
 
-  // The open task carries its own Archive button; the two row buttons come first.
-  await app.press("Archive >> nth=2");
+  // Row actions stay folded, so the only Archive on screen is the open task's.
+  await app.press("Archive");
   await app.waitUntil(() => app.texts().some((text) => text.includes("Archived")));
   expect(app.texts().some((text) => text.includes("Archived"))).toBe(true);
   // The archived task is no longer the open one, so its composer is gone.
@@ -407,8 +407,15 @@ test("the phone sidebar groups tasks and moves a pinned row to its own section",
   // The preview pins one task, so it lifts out of its project into Pinned.
   expect(app.texts()).toContain("PINNED");
   expect(app.texts()).toContain("REMODEX");
-  expect(app.texts()).toContain("Unpin");
-  expect(app.texts()).toContain("Pin");
+
+  // Row actions stay folded until a row is opened for editing.
+  expect(app.texts().some((text) => text === "Unpin")).toBe(false);
+  await app.press("More >> nth=0");
+  await app.waitUntil(() => app.texts().some((text) => text === "Unpin"));
+  expect(app.texts().some((text) => text === "Copy id")).toBe(true);
+  await app.press("Close");
+  await app.press("More >> nth=1");
+  await app.waitUntil(() => app.texts().some((text) => text === "Pin"));
 
   // Activity flattens the sections into one ordered list.
   await app.press("Activity");
