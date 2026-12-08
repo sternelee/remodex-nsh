@@ -135,3 +135,22 @@ test("a memory citation never reaches the row", () => {
   expect(rows[0]?.text).toBe("Done.");
   expect(rows[0]?.text.includes("memory:")).toBe(false);
 });
+
+test("a streaming answer renders its open markers instead of flashing them", () => {
+  const rows = phoneMessageRows([
+    {
+      id: "m4",
+      threadId: "t1",
+      role: "assistant",
+      kind: "chat",
+      text: "Start **bold",
+      createdAt: 1,
+      turnId: "turn_1",
+      itemId: "item_4",
+      isStreaming: true,
+      orderIndex: 0,
+    },
+  ]);
+  expect(rows[0]?.text).toBe("Start **bold**");
+  expect(rows[0]?.streaming).toBe(true);
+});

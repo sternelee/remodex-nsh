@@ -5,6 +5,7 @@ import type { ThreadMessage, ThreadModel } from "../client/thread-model";
 import { parseProposedPlan, stripProposedPlan, type ProposedPlan } from "./phone-proposed-plan";
 import { parseCodeComments, type CodeCommentFinding } from "./phone-code-comments";
 import { visibleAnswerText } from "./phone-citations";
+import { streamingMarkdownSafe } from "./phone-streaming";
 import { messagePreview } from "../client/thread-model";
 import { projectTimeline } from "../client/timeline";
 import {
@@ -141,10 +142,13 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
     const visible = visibleAnswerText(message.text, { streaming: message.isStreaming });
     const plan = parseProposedPlan(visible);
     const review = parseCodeComments(plan ? stripProposedPlan(visible) : visible);
+    // A streaming answer is mid-sentence by definition: its open markers are
+    // closed here only for rendering, so nothing flashes raw and then collapses.
+    const body = message.isStreaming ? streamingMarkdownSafe(review.text) : review.text;
     return {
       id: message.id,
       label: message.review ? guardianStatusTitle(message.review.status).toUpperCase() : label,
-      text: review.text || (details.length || review.findings.length || plan ? "" : "…"),
+      text: body || (details.length || review.findings.length || plan ? "" : "…"),
       detail: details.length ? details.join(" · ") : null,
       format: phoneRowFormat(message),
       streaming: message.isStreaming,
