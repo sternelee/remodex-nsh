@@ -33,6 +33,7 @@ import { findingLabel, type CodeCommentFinding } from "./src/ui/phone-code-comme
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import { queuedHint, queuedLabel, queuedRows } from "./src/ui/phone-queue";
 import { canRenderPatch, parsePatchFiles, patchSummaryLine } from "./src/ui/phone-diffs";
+import { parseMermaidFlow, segmentMarkdown } from "./src/ui/phone-mermaid";
 import {
   contextStatusLine,
   draftAfterCommand,
@@ -2429,6 +2430,71 @@ function App() {
     );
   }
 
+  /** An answer's prose, with any mermaid fence shown as the shape it describes. */
+  function renderAnswerText(row: PhoneMessageRow): JSX.Element {
+    const segments = segmentMarkdown(row.text);
+    if (segments.length === 1 && segments[0]!.kind === "markdown") {
+      return (
+        <TextView
+          markdown={row.text}
+          options={row.streaming ? { streaming: true } : undefined}
+          selectable
+          class={messageTextClass(phoneAppearance().textScale)}
+        />
+      );
+    }
+    return (
+      <View class="gap-1">
+        {segments.map((segment) =>
+          segment.kind === "mermaid" ? (
+            renderDiagram(segment.text)
+          ) : (
+            <TextView
+              markdown={segment.text}
+              options={row.streaming ? { streaming: true } : undefined}
+              selectable
+              class={messageTextClass(phoneAppearance().textScale)}
+            />
+          )
+        )}
+      </View>
+    );
+  }
+
+  /**
+   * A chain of boxes with the arrows between them. Anything the parser will not
+   * draw shows its source instead — a wrong picture reads as a wrong answer.
+   */
+  function renderDiagram(source: string): JSX.Element {
+    const flow = parseMermaidFlow(source);
+    if (!flow) {
+      return (
+        <View class="gap-1 rounded-(--radius) border border-border bg-muted p-2">
+          <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Diagram (source)</Text>
+          <Text class="font-mono text-[10px] text-muted-foreground">{source}</Text>
+        </View>
+      );
+    }
+    const arrow = flow.direction === "right" ? "→" : flow.direction === "left" ? "←" : flow.direction === "up" ? "↑" : "↓";
+    return (
+      <View class="gap-0.5 rounded-(--radius) border border-border bg-card p-2">
+        <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Diagram</Text>
+        {flow.nodes.map((node, index) => (
+          <View class="gap-0.5">
+            {index > 0 ? (
+              <Text class="text-[10px] text-muted-foreground">
+                {`${arrow}${flow.edges[index - 1]?.label ? ` ${flow.edges[index - 1]!.label}` : ""}`}
+              </Text>
+            ) : null}
+            <View class="rounded-(--radius) border border-border bg-muted px-2 py-1">
+              <Text class="text-[11px] text-foreground">{node.label}</Text>
+            </View>
+          </View>
+        ))}
+      </View>
+    );
+  }
+
   /**
    * A turn's patch, split by file. One small file is drawn directly; anything
    * else becomes a list, because a phone cannot scroll a four-file patch and
@@ -3611,12 +3677,7 @@ function App() {
                       {row.thinking ? renderThinkingRow(row) : null}
                       {row.thinking ? null : row.text ? (
                         row.format === "markdown" ? (
-                          <TextView
-                            markdown={row.text}
-                            options={row.streaming ? { streaming: true } : undefined}
-                            selectable
-                            class={messageTextClass(phoneAppearance().textScale)}
-                          />
+                          renderAnswerText(row)
                         ) : row.format === "diff" ? (
                           renderDiffRow(row)
                         ) : row.format === "code" ? (
