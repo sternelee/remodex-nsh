@@ -26,6 +26,7 @@ import {
   failureMessageOf,
 } from "./src/ui/phone-alerts";
 
+import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
 import { terminalViewLines } from "./src/ui/phone-terminal";
 import {
   bridgeInfoFrom,
@@ -807,6 +808,9 @@ function App() {
     phoneAppearance.set(active.appearance());
     refreshPhoneDefaults();
   }
+
+  /** The banner announcing a turn that settled while the phone was in view. */
+  const phoneBanner = signal<FinishBanner | null>(null);
 
   /** The Mac shell's readable output, refreshed as it streams. */
   const phoneTerminalText = signal<string>("");
@@ -1701,6 +1705,8 @@ function App() {
   async function openPhoneThread(thread: { id: string; title?: string | null }): Promise<void> {
     const active = phone();
     if (!active) return;
+    // A banner about the task being opened is already answered by opening it.
+    phoneBanner.set(null);
     // Opening the task that finished clears its alert and its share of the badge.
     if (unreadFinishes > 0) {
       unreadFinishes = 0;
@@ -2563,6 +2569,15 @@ function App() {
         if (method === "remodex/terminal/output") refreshPhoneTerminal();
         if (method !== "turn/completed" && method !== "turn/failed") return;
         const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
+        // In the foreground a banner is enough; the alert is for when nobody looks.
+        const banner = finishBanner({
+          method,
+          threadId,
+          title: phoneThreads().find((thread) => thread.id === threadId)?.title ?? null,
+          failureMessage: failureMessageOf(params),
+          openThreadId: phoneSelected()?.id ?? null,
+        });
+        phoneBanner.set(banner);
         const alert = completionAlert({
           method,
           threadId,
@@ -3364,6 +3379,29 @@ function App() {
                       {phoneFile()?.footer ? (
                         <Text class="text-[10px] text-muted-foreground">{phoneFile()?.footer ?? ""}</Text>
                       ) : null}
+                    </View>
+                  ) : null}
+                  {phoneBanner() ? (
+                    <View class={bannerClasses(phoneBanner()!.tone).container}>
+                      <Text class={bannerClasses(phoneBanner()!.tone).title}>{phoneBanner()!.title}</Text>
+                      <Text class="text-[11px] text-muted-foreground">{phoneBanner()!.subtitle}</Text>
+                      {phoneBanner()!.detailLines.map((line) => (
+                        <Text class="text-[10px] text-muted-foreground">{line}</Text>
+                      ))}
+                      <View class="flex-row gap-2">
+                        {phoneBanner()!.actionLabel ? (
+                          <ActionButton
+                            label={phoneBanner()!.actionLabel ?? "Open"}
+                            onPress={() => {
+                              const banner = phoneBanner();
+                              phoneBanner.set(null);
+                              if (banner) void openPhoneThread({ id: banner.threadId, title: banner.subtitle });
+                            }}
+                            disabled={busy()}
+                          />
+                        ) : null}
+                        <ActionButton label="Dismiss" onPress={() => phoneBanner.set(null)} />
+                      </View>
                     </View>
                   ) : null}
                   {phoneHasOlder() ? (
