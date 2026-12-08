@@ -16,6 +16,7 @@ import { createPendingAuthLoginStore } from "./pending-login";
 import { createActivityFollowList } from "./activity";
 import { TERMINAL_OUTPUT_METHOD, createTerminalHandler, createTerminalOperations } from "./terminal";
 import { createLaunchAgentOperations } from "./launch-agent";
+import type { BridgeStatus } from "./status";
 
 import { createSpawnTransport, createCodexLaunchPlans } from "../codex/transport";
 import type { CodexProcess, CodexSpawn } from "../codex/transport";
@@ -781,6 +782,7 @@ export function mirrorFromCodexFrame(
 
 /** Files the CLI reads; they are the only cross-process state besides the plist. */
 export const PAIRING_STATE_FILE = "pairing-state.json";
+export const BRIDGE_STATUS_FILE = "bridge-status.json";
 export const LAST_THREAD_FILE = "last-thread.json";
 
 export interface PairingState {
@@ -1226,7 +1228,11 @@ export async function startDesktopBridge(options: {
         }),
       }),
     ],
-    onStatus: options.onStatus,
+    // `remodex status` reads this file, so every published status lands on disk.
+    onStatus: (status) => {
+      void writeBridgeStatus(status);
+      options.onStatus?.(status);
+    },
     onSecureError: options.onSecureError,
     // `remodex resume` reopens the last task a human looked at, including from the phone.
     onPhoneMessage: (raw: string) => {
@@ -1273,6 +1279,18 @@ export async function startDesktopBridge(options: {
   }
 
   void writePairingState(JSON.stringify(session.pairingPayload()));
+
+  /** Best-effort mirror of the published status for the CLI; failures are ignored. */
+  async function writeBridgeStatus(status: BridgeStatus): Promise<void> {
+    try {
+      await writeFile(
+        joinPath(dataDir, BRIDGE_STATUS_FILE),
+        JSON.stringify({ ...status, encrypted: session.isEncrypted(), updatedAt: new Date().toISOString() }, null, 2),
+      );
+    } catch {
+      // The CLI can live with a stale status.
+    }
+  }
 
   /** Records the task a human opened; a missing marker is a nicety, not a failure. */
   async function rememberThread(threadId: string, source: string): Promise<void> {

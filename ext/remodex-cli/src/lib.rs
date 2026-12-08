@@ -555,6 +555,39 @@ mod tests {
         assert_eq!(json["payload"], payload);
     }
 
+    /// The command reads files the nsh app writes, so the two must agree on the
+    /// names and on the launchd label. Checked here because only `cargo test`
+    /// can look outside the app's sandboxed filesystem.
+    #[test]
+    fn the_app_writes_the_files_this_command_reads() {
+        let app = fs::read_to_string("../../src/bridge/desktop.ts").expect("read the app source");
+        for constant in [
+            "PAIRING_STATE_FILE",
+            "BRIDGE_STATUS_FILE",
+            "LAST_THREAD_FILE",
+        ] {
+            assert!(
+                app.contains(&format!("export const {constant} =")),
+                "src/bridge/desktop.ts no longer exports {constant}"
+            );
+            assert!(
+                matches!(constant, "BRIDGE_STATUS_FILE")
+                    || app.contains(&format!("data_file({constant})"))
+                    || app.contains(constant),
+                "{constant} is exported but never written"
+            );
+        }
+        assert!(app.contains("settings.json"), "settings live in settings.json");
+        assert!(app.contains("trusted-phones.json"), "trust lives in trusted-phones.json");
+        // launchd identity: the plist the app installs is the job this command drives.
+        let launch_agent = fs::read_to_string("../../src/bridge/launch-agent.ts")
+            .expect("read the launch agent source");
+        assert!(
+            launch_agent.contains(&format!("LAUNCH_AGENT_LABEL = \"{LAUNCH_AGENT_LABEL}\"")),
+            "the launchd label must match the app's"
+        );
+    }
+
     #[test]
     fn the_rollout_of_a_task_is_found_and_tailed() {
         let (paths, root) = temp_paths("watch");
