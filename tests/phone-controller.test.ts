@@ -6,6 +6,7 @@ import { expect, test } from "nsh/test";
 import { createBridgeSession } from "../src/bridge/session";
 import type { BridgeHandler } from "../src/bridge/router";
 import { createMemoryRelay } from "../src/client/memory-relay";
+import { createTerminalHandler, createTerminalOperations } from "../src/bridge/terminal";
 import { createMemoryProfileStore } from "../src/client/profile";
 import type { JsonValue } from "../src/core/json";
 import { revertSummary } from "../src/ui/phone-revert";
@@ -167,6 +168,51 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   controller.stop();
   first.stop();
   second.stop();
+});
+
+test("the phone keeps a readable shell buffer and sends whole command lines", async () => {
+  // A shell that records what it is told and replays a colour-coded prompt.
+  const written: string[] = [];
+  let stdout: ((chunk: string) => void) | null = null;
+  const terminal = createTerminalOperations({
+    command: "/bin/zsh",
+    spawn: () => ({
+      write: (text: string) => {
+        written.push(text);
+        stdout?.("\u001b[32msrc\u001b[0m\r\n\u001b[32mlib\u001b[0m\r\n");
+      },
+      kill: () => undefined,
+      onStdout: (handler) => {
+        stdout = handler;
+      },
+      onStderr: () => undefined,
+      onExit: () => undefined,
+    }),
+    onOutput: (chunk) => bridge.notifyPhone("remodex/terminal/output", { data: chunk }),
+  });
+  const { relay, bridge, controller } = await rig({ extraHandlers: [createTerminalHandler(terminal)] });
+  await controller.connect(bridge.pairingPayloadText());
+  await controller.startTerminal();
+  expect(controller.terminalRunning()).toBe(true);
+  expect(controller.terminalOutput()).toBe("");
+
+  // The Mac answers the write by streaming colour-coded output back.
+  await controller.sendTerminalCommand("ls");
+  await Promise.resolve();
+  expect(written).toEqual(["ls\n"]);
+  const output = controller.terminalOutput();
+  expect(output).toContain("src");
+  expect(output).toContain("lib");
+  // Escapes never reach the phone's text view.
+  expect(output.includes("\u001b")).toBe(false);
+  expect(controller.terminalStatus()).toContain("Shell running");
+
+  controller.clearTerminal();
+  expect(controller.terminalOutput()).toBe("");
+  await controller.stopTerminal();
+  expect(controller.terminalRunning()).toBe(false);
+  controller.stop();
+  bridge.stop();
 });
 
 test("the bridge card reads the Mac's own version report", async () => {

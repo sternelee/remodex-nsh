@@ -25,6 +25,7 @@ import {
   failureMessageOf,
 } from "./src/ui/phone-alerts";
 
+import { terminalViewLines } from "./src/ui/phone-terminal";
 import {
   bridgeInfoFrom,
   bridgeInfoRows,
@@ -456,7 +457,6 @@ function App() {
   const phoneGitState = signal<PhoneGitStatus | null>(null);
   const phoneGitProgress = signal<string[]>([]);
   const phoneGitBusy = signal(false);
-  const phoneTerminalInput = signal("");
   const phoneTerminalStatus = signal("");
   const phonePushToken = signal("");
   const phonePushEnv = signal("development");
@@ -807,6 +807,11 @@ function App() {
     refreshPhoneDefaults();
   }
 
+  /** The Mac shell's readable output, refreshed as it streams. */
+  const phoneTerminalText = signal<string>("");
+  /** The command line waiting to be sent. */
+  const phoneTerminalDraft = signal<string>("");
+
   /** What the Mac reports about its own bridge build. */
   const phoneBridge = signal<PhoneBridgeInfo | null>(null);
 
@@ -846,6 +851,62 @@ function App() {
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** Re-reads the shell buffer the controller keeps. */
+  function refreshPhoneTerminal(): void {
+    const active = phone();
+    phoneTerminalText.set(active ? terminalViewLines(active.terminalOutput()) : "");
+  }
+
+  async function startPhoneTerminal(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      await active.startTerminal();
+      refreshPhoneTerminal();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /**
+   * Sends the drafted line. Starting the shell first is deliberate: the first
+   * command a phone types is usually the reason it opened the terminal at all.
+   */
+  async function sendPhoneTerminal(): Promise<void> {
+    const active = phone();
+    const command = phoneTerminalDraft().trim();
+    if (!active || !command) return;
+    busy.set(true);
+    try {
+      await active.sendTerminalCommand(command);
+      phoneTerminalDraft.set("");
+      refreshPhoneTerminal();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  async function stopPhoneTerminal(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    try {
+      await active.stopTerminal();
+      refreshPhoneTerminal();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function clearPhoneTerminal(): void {
+    phone()?.clearTerminal();
+    refreshPhoneTerminal();
   }
 
   /**
@@ -1204,12 +1265,6 @@ function App() {
     phoneToolLines.set([...phoneToolLines().slice(-19), message]);
   }
 
-  function phoneTerminalLines(): string[] {
-    return phoneFeed()
-      .filter((entry) => entry.method === "remodex/terminal/output")
-      .map((entry) => entry.summary);
-  }
-
   /** `terminal/status` and `terminal/*` replies, so the shell row shows its state. */
   function refreshPhoneTerminalStatus(): void {
     void runPhoneMethod("terminal/status", {}).then((reply) => {
@@ -1317,16 +1372,6 @@ function App() {
       phoneGitBusy.set(false);
       phoneGitProgress.set([]);
     }
-  }
-
-  async function writeToPhoneTerminal(): Promise<void> {
-    const data = phoneTerminalInput();
-    if (!data) {
-      pushPhoneToolLine("Type a command to send to the shell.");
-      return;
-    }
-    const sent = await runPhoneMethod("terminal/write", { data: `${data}\n` });
-    if (sent !== null) phoneTerminalInput.set("");
   }
 
   /** Loads a clip from Files and measures it here, the way the Swift preflight does. */
@@ -2514,6 +2559,7 @@ function App() {
       // them the way the original app does: a system notification, not a row
       // they have to find. The badge carries the count of unread finishes.
       active.onNotification((method, params) => {
+        if (method === "remodex/terminal/output") refreshPhoneTerminal();
         if (method !== "turn/completed" && method !== "turn/failed") return;
         const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
         const alert = completionAlert({
@@ -2728,6 +2774,7 @@ function App() {
   }
 
   function renderTools() {
+    if (role() === "phone") return renderPhoneTools();
     return (
       <View class="gap-3">
         {card("Git", "Diff, log and status read straight from the bridge.", (
@@ -2914,6 +2961,7 @@ function App() {
   }
 
   function renderPhoneTools(): JSX.Element {
+    const active = phone();
     return (
       <View class="gap-3">
         {card("Git from this phone", "Status, diff, branches, commit and push run on the Mac.", (
@@ -2939,43 +2987,40 @@ function App() {
             <ActionButton label="Commit changes" onPress={() => void commitFromPhone()} disabled={busy()} />
           </View>
         ))}
-        {card("Shell on the Mac", "Start, type into and stop the bridge-owned shell; output streams back.", (
+        {card("Shell on the Mac", "A shell on the Mac, streamed over the encrypted relay.", (
           <View class="gap-2">
-            <View class="flex-row gap-2">
-              <ActionButton
-                label="Start shell"
-                onPress={() => void runPhoneMethod("terminal/start", {}).then(() => refreshPhoneTerminalStatus())}
-                disabled={busy()}
-              />
+            <DetailList
+              rows={[
+                {
+                  label: "State",
+                  value: active ? active.terminalStatus() : "Not connected",
+                  mono: false,
+                  tone: "neutral" as const,
+                },
+              ]}
+            />
+            <View class="flex-row flex-wrap gap-2">
+              <ActionButton label="Start shell" onPress={() => void startPhoneTerminal()} disabled={busy()} />
               <ActionButton label="Shell status" onPress={() => refreshPhoneTerminalStatus()} disabled={busy()} />
-              <ActionButton label="Stop shell" onPress={() => void runPhoneMethod("terminal/stop", {})} disabled={busy()} />
+              <ActionButton label="Stop shell" onPress={() => void stopPhoneTerminal()} disabled={busy()} />
+              <ActionButton label="Clear output" onPress={clearPhoneTerminal} disabled={busy()} />
             </View>
             <Editor
-              value={phoneTerminalInput()}
+              value={phoneTerminalDraft()}
               language="plaintext"
               lineNumbers={false}
               placeholder="ls -la"
-              onChange={(event: { value: string }) => phoneTerminalInput.set(event.value)}
+              onChange={(event: { value: string }) => phoneTerminalDraft.set(event.value)}
             />
-            <ActionButton
-              label="Send command"
-              onPress={() => void writeToPhoneTerminal().then(() => refreshPhoneTerminalStatus())}
-              disabled={busy()}
-            />
+            <ActionButton label="Send command" onPress={() => void sendPhoneTerminal()} disabled={busy()} />
             {phoneTerminalStatus() ? (
               <Text class="text-[11px] text-muted-foreground">{phoneTerminalStatus()}</Text>
             ) : null}
-            {phoneTerminalLines().length ? (
-              <Scroll class="max-h-40 rounded-(--radius) bg-muted p-2">
-                <View class="gap-0.5">
-                  {phoneTerminalLines()
-                    .slice(-40)
-                    .map((line) => (
-                      <Text class="font-mono text-[10px] text-foreground">{line}</Text>
-                    ))}
-                </View>
-              </Scroll>
-            ) : null}
+            <Scroll class="max-h-56 rounded-(--radius) bg-muted p-2">
+              <Text class="font-mono text-[10px] text-foreground">
+                {phoneTerminalText() || "No output yet."}
+              </Text>
+            </Scroll>
           </View>
         ))}
         {card(

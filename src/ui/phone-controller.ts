@@ -29,6 +29,8 @@ import {
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
 import { bridgeInfoFrom, type PhoneBridgeInfo } from "./phone-bridge";
+import { TERMINAL_OUTPUT_METHOD } from "../bridge/terminal";
+import { createTerminalBuffer, terminalInput, terminalStatusLine } from "./phone-terminal";
 import {
   normalizeAppearance,
   type PhoneAppearance,
@@ -327,6 +329,20 @@ export interface PhoneUiController {
   composerDefaults(): PhoneComposerDefaults;
   /** Version, host and transport of the Mac this phone is paired with. */
   bridgeInfo(): Promise<PhoneBridgeInfo>;
+  /** Everything the Mac's shell has printed so far, escape-free. */
+  terminalOutput(): string;
+  /** Whether the Mac still has a shell for this phone. */
+  terminalRunning(): boolean;
+  /** One line summarising the shell, for the card header. */
+  terminalStatus(): string;
+  /** Opens a shell on the Mac; a second call is a no-op. */
+  startTerminal(): Promise<void>;
+  /** Sends one command line, with the carriage return the shell expects. */
+  sendTerminalCommand(text: string): Promise<void>;
+  /** Closes the Mac's shell and keeps what it already printed. */
+  stopTerminal(): Promise<void>;
+  /** Forgets the buffered output without touching the shell. */
+  clearTerminal(): void;
   /** Text size and message-row tint for the timeline. */
   appearance(): PhoneAppearance;
   /** Saves the appearance; the timeline re-renders from it. */
@@ -589,6 +605,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   const turnCursors = new Map<string, string>();
   /** `null` until `thread/turns/list` has answered (or been refused) once. */
   let turnPaginationSupport: boolean | null = null;
+  const terminalBuffer = createTerminalBuffer();
+  let terminalRunning = false;
   const accountAlerts: string[] = [];
   // The ChatGPT sign-in this phone is driving: the login Codex started and the
   // browser call-back once it comes back. Both settle together.
@@ -663,6 +681,45 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   async function bridgeInfo(): Promise<PhoneBridgeInfo> {
     const current = requireSession("Reading the bridge version");
     return bridgeInfoFrom((await current.accountStatus()) as unknown);
+  }
+
+  function terminalOutput(): string {
+    return terminalBuffer.text();
+  }
+
+  function terminalStatus(): string {
+    const text = terminalBuffer.text();
+    const lines = text ? text.split("\n").length : 0;
+    return terminalStatusLine(terminalRunning, terminalBuffer.received(), lines);
+  }
+
+  async function startTerminal(): Promise<void> {
+    const current = requireSession("Opening the terminal");
+    if (terminalRunning) return;
+    await current.rpc.request("terminal/start", {});
+    terminalRunning = true;
+    publish();
+  }
+
+  async function sendTerminalCommand(text: string): Promise<void> {
+    const current = requireSession("Sending a command");
+    const data = terminalInput(text);
+    if (!data.trim()) return;
+    if (!terminalRunning) await startTerminal();
+    await current.rpc.request("terminal/write", { data });
+    publish();
+  }
+
+  async function stopTerminal(): Promise<void> {
+    const current = requireSession("Closing the terminal");
+    await current.rpc.request("terminal/stop", {});
+    terminalRunning = false;
+    publish();
+  }
+
+  function clearTerminal(): void {
+    terminalBuffer.clear();
+    publish();
   }
 
   function appearance(): PhoneAppearance {
@@ -792,6 +849,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       queued.delete(threadId);
     } else if (threadId && method === "thread/unarchived") {
       hiddenThreadIds.delete(threadId);
+    }
+    if (method === TERMINAL_OUTPUT_METHOD && typeof params.data === "string") {
+      // Output can outrun the reply to terminal/start, so any chunk proves it.
+      terminalBuffer.append(params.data);
+      terminalRunning = true;
     }
     if (method === "account/login/completed") {
       // A failed sign-in is the one account event worth interrupting for; a
@@ -1848,6 +1910,13 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     openThreadModel: (threadId) => models.get(threadId) ?? null,
     turnOptions: (threadId) => turnOptionsFor(threadId),
     bridgeInfo,
+    terminalOutput,
+    terminalRunning: () => terminalRunning,
+    terminalStatus,
+    startTerminal,
+    sendTerminalCommand,
+    stopTerminal,
+    clearTerminal,
     appearance,
     setAppearance,
     alertsEnabled,

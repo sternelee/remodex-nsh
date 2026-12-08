@@ -144,6 +144,13 @@ export function previewPhoneController(): PhoneUiController {
       transportMode: null,
       updateAvailable: false,
     }),
+    terminalOutput: () => "",
+    terminalRunning: () => false,
+    terminalStatus: () => "Shell stopped · 0 lines · 0 B",
+    startTerminal: async () => undefined,
+    sendTerminalCommand: async () => undefined,
+    stopTerminal: async () => undefined,
+    clearTerminal: () => undefined,
     appearance: () => ({ textScale: "default", bubble: "muted" }),
     setAppearance: async (patch: Partial<PhoneAppearance>) => ({
       textScale: patch.textScale ?? "default",
