@@ -2,6 +2,7 @@
 // tested without a host: the screens only map these rows into views.
 
 import type { ThreadMessage, ThreadModel } from "../client/thread-model";
+import { parseProposedPlan, stripProposedPlan, type ProposedPlan } from "./phone-proposed-plan";
 import { messagePreview } from "../client/thread-model";
 import { projectTimeline } from "../client/timeline";
 import {
@@ -53,6 +54,8 @@ export interface PhoneMessageRow {
   thinking: ThinkingDisclosure | null;
   /** One-line tool trace a reasoning row can show instead of its body. */
   activityPreview: string | null;
+  /** The plan the runtime proposed in this row's body, when it proposed one. */
+  plan: ProposedPlan | null;
 }
 
 /** Whether a body already reads as a unified diff. */
@@ -127,10 +130,13 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
     // reader needs on a phone, the whole buffer stays in the model.
     const output = outputTail(message.detail);
     if (output) details.push(output);
+    // A plan arrives wrapped in its envelope; the card below carries it, so the
+    // body would otherwise show the tags around it.
+    const plan = parseProposedPlan(message.text);
     return {
       id: message.id,
       label: message.review ? guardianStatusTitle(message.review.status).toUpperCase() : label,
-      text: message.text || (details.length ? "" : "…"),
+      text: plan ? stripProposedPlan(message.text) || (details.length ? "" : "…") : message.text || (details.length ? "" : "…"),
       detail: details.length ? details.join(" · ") : null,
       format: phoneRowFormat(message),
       streaming: message.isStreaming,
@@ -142,6 +148,7 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
         message.kind === "thinking"
           ? compactActivityPreview(normalizedThinkingContent(message.text))
           : null,
+      plan,
     };
   });
 }

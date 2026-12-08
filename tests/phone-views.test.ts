@@ -75,3 +75,24 @@ test("a command row keeps its output tail in the detail line", () => {
   expect(entry?.detail).toContain("npm test");
   expect(entry?.detail).toContain("line two");
 });
+
+test("a proposed plan leaves the message body and lands on the row", () => {
+  const rows = phoneMessageRows([
+    {
+      id: "m1",
+      threadId: "t1",
+      role: "assistant",
+      kind: "chat",
+      text: "Here is the shape of it:\n<proposed_plan>\n1. Read the bridge\n2. Rewrite the path\n</proposed_plan>",
+      createdAt: 1,
+      turnId: "turn_1",
+      itemId: "item_1",
+      isStreaming: false,
+      orderIndex: 0,
+    },
+  ]);
+  expect(rows[0]?.plan?.body).toBe("1. Read the bridge\n2. Rewrite the path");
+  expect(rows[0]?.plan?.summary).toBe("Read the bridge");
+  expect(rows[0]?.text).toBe("Here is the shape of it:");
+  expect(rows[0]?.text.includes("<proposed_plan>")).toBe(false);
+});

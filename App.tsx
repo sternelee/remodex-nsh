@@ -28,6 +28,7 @@ import {
 } from "./src/ui/phone-alerts";
 
 import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
+import { planApprovalPrompt, type ProposedPlan } from "./src/ui/phone-proposed-plan";
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import {
   contextStatusLine,
@@ -1787,6 +1788,23 @@ function App() {
     }
   }
 
+  /** Hands a proposed plan back to Codex as the next prompt. */
+  async function usePhonePlan(plan: ProposedPlan | null): Promise<void> {
+    if (!plan) return;
+    phonePrompt.set(planApprovalPrompt(plan));
+    phoneNotice.set("Plan moved into the composer — edit it if you want, then send.");
+  }
+
+  async function copyPhonePlan(plan: ProposedPlan | null): Promise<void> {
+    if (!plan) return;
+    try {
+      await Clipboard.writeText(plan.body);
+      phoneNotice.set("Plan copied.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
   /**
    * Runs whatever the chosen command stands for. Actions go to the runtime; a
    * prompt lands in the composer for the user to finish; a notice says where the
@@ -3497,6 +3515,20 @@ function App() {
                         <Text class={row.failed ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
                           {row.detail}
                         </Text>
+                      ) : null}
+                      {row.plan ? (
+                        <View class="gap-1 rounded-(--radius) border border-sky-500/40 bg-sky-500/10 p-2">
+                          <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Proposed plan</Text>
+                          <Text class={messageTextClass(phoneAppearance().textScale)}>{row.plan.body}</Text>
+                          <View class="flex-row gap-2">
+                            <ActionButton
+                              label="Use this plan"
+                              onPress={() => void usePhonePlan(row.plan)}
+                              disabled={busy()}
+                            />
+                            <ActionButton label="Copy plan" onPress={() => void copyPhonePlan(row.plan)} />
+                          </View>
+                        </View>
                       ) : null}
                       {row.review ? (
                         <View class="gap-1">
