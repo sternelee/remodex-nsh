@@ -405,3 +405,34 @@ export function sidebarThreadIdsForProject(
     threads.filter((thread) => (projectPathOf(thread) ?? "") === key),
   ).map((thread) => thread.id);
 }
+
+export interface TaskListEmptyState {
+  title: string;
+  body: string;
+}
+
+/**
+ * What the task list says when it has nothing to draw. A paired phone with no
+ * tasks needs a different sentence from a search that matched nothing, and an
+ * unpaired phone needs a different one again.
+ */
+export function taskListEmptyState(options: {
+  hasThreads: boolean;
+  query?: string;
+  paired: boolean;
+}): TaskListEmptyState | null {
+  const query = (options.query ?? "").trim();
+  if (!options.hasThreads) {
+    return options.paired
+      ? {
+          title: "No tasks yet",
+          body: "Start one here with New task, or open Codex on the Mac — tasks appear as soon as the Mac lists them.",
+        }
+      : {
+          title: "Not paired yet",
+          body: "Pair with your Mac first; its tasks show up here once the secure link is up.",
+        };
+  }
+  if (query) return { title: "Nothing matches", body: `No task matches "${query}".` };
+  return null;
+}

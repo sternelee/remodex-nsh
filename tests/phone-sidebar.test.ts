@@ -7,6 +7,7 @@ import {
   sidebarThreadGroups,
   sidebarThreadIdsForProject,
   sortThreadsByRecentActivity,
+  taskListEmptyState,
   threadsForScope,
   type SidebarBadgeState,
 } from "../src/ui/phone-sidebar";
@@ -183,4 +184,15 @@ describe("sidebar grouping", () => {
     const chatGroup = { ...group, kind: "chat" as const, id: "chats:rootless" };
     expect(sidebarThreadIdsForProject(chatGroup, threads)).toEqual([]);
   });
+});
+
+test("the empty task list explains itself by state", () => {
+  expect(taskListEmptyState({ hasThreads: false, paired: true })?.title).toBe("No tasks yet");
+  expect(taskListEmptyState({ hasThreads: false, paired: false })?.title).toBe("Not paired yet");
+  // A search that matched nothing says so instead of claiming there are no tasks.
+  const miss = taskListEmptyState({ hasThreads: true, paired: true, query: "  flaky  " });
+  expect(miss?.title).toBe("Nothing matches");
+  expect(miss?.body).toBe('No task matches "flaky".');
+  expect(taskListEmptyState({ hasThreads: true, paired: true })).toBe(null);
+  expect(taskListEmptyState({ hasThreads: true, paired: true, query: "   " })).toBe(null);
 });

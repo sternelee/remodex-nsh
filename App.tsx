@@ -88,6 +88,7 @@ import {
 import {
   sidebarActivityThreads,
   sidebarThreadGroups,
+  taskListEmptyState,
 } from "./src/ui/phone-sidebar";
 import { activityBadge, sidebarBadgeFromActivity } from "./src/ui/phone-activity";
 import type { PhoneMessageRow, PhonePlanRow, PhoneTaskRow } from "./src/ui/phone-views";
@@ -1245,6 +1246,16 @@ const phoneNewCwd = signal("");
   async function copyPhoneSessionId(threadId: string): Promise<void> {
     await Clipboard.writeText(threadId);
     phoneNotice.set("Session id copied.");
+  }
+
+  /** What the list says when it has nothing to draw, or null when it has rows. */
+  function phoneTaskEmptyState() {
+    const active = phone();
+    return taskListEmptyState({
+      hasThreads: phoneThreads().length > 0,
+      query: phoneSearch(),
+      paired: !!active && active.snapshot().state !== "idle",
+    });
   }
 
   /** Pins a task to the top section, or drops it; the list is stored on the phone. */
@@ -3687,6 +3698,12 @@ const phoneNewCwd = signal("");
                   {phoneArchivedRows().length === 0 ? (
                     <Text class="text-xs text-muted-foreground">No archived tasks on the Mac.</Text>
                   ) : null}
+                </View>
+              ) : null}
+              {phoneTaskEmptyState() ? (
+                <View class="gap-1 rounded-(--radius) border border-border bg-card p-3">
+                  <Text class="text-sm font-medium text-card-foreground">{phoneTaskEmptyState()!.title}</Text>
+                  <Text class="text-[11px] text-muted-foreground">{phoneTaskEmptyState()!.body}</Text>
                 </View>
               ) : null}
               {phoneSidebarSections().map((group) => (
