@@ -103,6 +103,21 @@ test("switches to the phone role and pairs with a Mac", async () => {
   expect(texts).toContain("Account");
 });
 
+test("the pair screen lists the trusted Macs and offers switch and forget", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.waitUntil(() => app.texts().some((text) => text === "My Macs"));
+  const texts = app.texts();
+  expect(texts).toContain("Studio Mac (preview)");
+  // The Mac in use is marked, and both actions are offered per row.
+  expect(texts).toContain("ACTIVE");
+  expect(texts).toContain("Switch");
+  expect(texts).toContain("Forget");
+  expect(texts).toContain("wss://relay.remodex.dev");
+});
+
 test("phone tasks screen lists the preview tasks and its prompt box", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

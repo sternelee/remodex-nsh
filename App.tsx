@@ -137,6 +137,7 @@ import { rateLimitRowSummary } from "./src/ui/phone-usage";
 import { threadIdFromLink } from "./src/ui/phone-links";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
+import type { TrustedMacRecord } from "./src/client/profile";
 import { revokeSummary } from "./src/bridge/trusted-devices";
 import type { TrustedDeviceRow } from "./src/bridge/trusted-devices";
 import {
@@ -365,6 +366,9 @@ function App() {
   const phoneGroupMode = signal<"activity" | "projects" | "chats">("projects");
   /** Pinned task ids, restored from the phone profile when the list loads. */
   const phonePinned = signal<string[]>([]);
+  /** Every Mac this phone trusts, so the phone can drive more than one machine. */
+  const phoneMacs = signal<TrustedMacRecord[]>([]);
+  const phoneActiveMac = signal<string | null>(null);
   /** Archived tasks, loaded on demand the way the iPhone's archived screen is. */
   const phoneArchived = signal<boolean>(false);
   const phoneArchivedRows = signal<ThreadSummary[]>([]);
@@ -780,6 +784,44 @@ function App() {
     const active = phone();
     if (!active) return;
     phoneSnapshot.set(active.snapshot());
+    phoneMacs.set(active.trustedMacs());
+    phoneActiveMac.set(active.activeMacId());
+  }
+
+  /** Points the phone at another trusted Mac and reconnects to it. */
+  async function switchPhoneMac(macDeviceId: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    phoneNotice.set(null);
+    try {
+      const result = await active.switchToMac(macDeviceId);
+      phoneNotice.set(result.message);
+      refreshPhone();
+      await refreshPhoneThreads(true);
+      await refreshPhoneAccount();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Forgets a Mac on this phone; the Mac keeps trusting the phone until removed there. */
+  async function forgetPhoneMac(macDeviceId: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      await active.forgetMac(macDeviceId);
+      phoneNotice.set("Removed that Mac from this phone. Pair it again to reconnect.");
+      refreshPhone();
+      await refreshPhoneThreads(true);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
   }
 
   async function refreshPhoneThreads(force = false): Promise<void> {
@@ -2359,6 +2401,11 @@ function App() {
         void refreshPhoneThreads(true);
       }
       refreshPhone();
+      // The trusted Macs come from the profile on disk, so the list fills in a
+      // moment after the first paint instead of waiting for a connection.
+      void active.ready().then(() => {
+        if (!cancelled) refreshPhone();
+      });
       void restorePetPosition();
       active.onPendingChange(() => refreshPhoneFeed());
       // A turn that settles while the user is looking elsewhere should reach
@@ -3663,6 +3710,36 @@ function App() {
           />
         ))}
 
+        {card("My Macs", "Switch between machines, or forget one on this phone.", (
+          <View class="gap-2">
+            {phoneMacs().length === 0 ? (
+              <Text class="text-xs text-muted-foreground">No Macs paired yet.</Text>
+            ) : null}
+            {phoneMacs().map((mac) => (
+              <View class="gap-1 rounded-(--radius) border border-border bg-card p-3">
+                <View class="flex-row items-center justify-between gap-2">
+                  <Text class="flex-1 text-sm text-card-foreground">{mac.displayName}</Text>
+                  {phoneActiveMac() === mac.macDeviceId ? (
+                    <Text class="text-[10px] uppercase tracking-wide text-primary">Active</Text>
+                  ) : null}
+                </View>
+                <Text class="font-mono text-[11px] text-muted-foreground">{mac.relayUrl}</Text>
+                <View class="flex-row gap-2">
+                  <ActionButton
+                    label="Switch"
+                    onPress={() => void switchPhoneMac(mac.macDeviceId)}
+                    disabled={busy() || phoneActiveMac() === mac.macDeviceId}
+                  />
+                  <ActionButton
+                    label="Forget"
+                    onPress={() => void forgetPhoneMac(mac.macDeviceId)}
+                    disabled={busy()}
+                  />
+                </View>
+              </View>
+            ))}
+          </View>
+        ))}
         {phoneNotice() ? (
           <View class="rounded-(--radius) border border-border bg-muted p-3">
             <Text class="text-xs text-muted-foreground">{phoneNotice()}</Text>

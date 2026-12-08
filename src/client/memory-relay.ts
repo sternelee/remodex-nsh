@@ -1,9 +1,11 @@
 // An in-process relay, for tests and for the "loopback" dev mode.
 //
 // The production relay is the Node service in `remodex-main/relay` (nsh has no
-// listener API). This fake speaks the same wire contract: frames are opaque
-// strings, the first `iphone` connection without a `mac` gets closed with 4002,
-// and a second `mac` connection replaces the first with 4001.
+// listener API). This fake speaks the same wire contract per session id: frames
+// are opaque strings, the first `iphone` connection without a `mac` gets closed
+// with 4002, and a second `mac` connection for the same session replaces the
+// first with 4001. Sessions are independent, so one relay can serve a phone
+// that drives several Macs.
 
 import type { RelayConnector, RelaySocketLike } from "../relay/client";
 
@@ -25,20 +27,26 @@ class MemorySocket implements RelaySocketLike {
   private inbox: string[] = [];
   private waiter: (() => void) | null = null;
   private closed = false;
+  readonly role: "mac" | "iphone";
+  readonly sessionId: string;
 
   constructor(
     private readonly relay: MemoryRelayState,
-    private readonly role: "mac" | "iphone",
-  ) {}
+    role: "mac" | "iphone",
+    sessionId: string,
+  ) {
+    this.role = role;
+    this.sessionId = sessionId;
+  }
 
   async write(data: string): Promise<void> {
     if (this.closed) return;
     if (this.role === "iphone") {
       this.relay.toMac.push(data);
-      this.relay.deliver("mac", data);
+      this.relay.deliver(this.sessionId, "mac", data);
     } else {
       this.relay.toPhone.push(data);
-      this.relay.deliver("iphone", data);
+      this.relay.deliver(this.sessionId, "iphone", data);
     }
   }
 
@@ -58,7 +66,7 @@ class MemorySocket implements RelaySocketLike {
     this.closed = true;
     this.closeCode = code ?? 1000;
     this.closeReason = reason ?? "";
-    this.relay.forget(this.role, this);
+    this.relay.forget(this.sessionId, this.role, this);
     this.wake();
   }
 
@@ -79,65 +87,91 @@ class MemorySocket implements RelaySocketLike {
   }
 }
 
+type RelaySession = { mac: MemorySocket | null; iphone: MemorySocket | null };
 interface MemoryRelayState {
   toPhone: string[];
   toMac: string[];
-  sockets: { mac: MemorySocket | null; iphone: MemorySocket | null };
-  deliver(role: "mac" | "iphone", frame: string): void;
-  forget(role: "mac" | "iphone", socket: MemorySocket): void;
+  sessions: Map<string, RelaySession>;
+  deliver(sessionId: string, role: "mac" | "iphone", frame: string): void;
+  forget(sessionId: string, role: "mac" | "iphone", socket: MemorySocket): void;
+}
+
+/** The session id a relay socket URL names, defaulting to one shared session. */
+export function relaySessionIdOf(url: string): string {
+  const match = /\/relay\/([^/?#]+)/.exec(url);
+  if (!match) return "default";
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
 }
 
 export function createMemoryRelay(): MemoryRelay {
   const state: MemoryRelayState = {
     toPhone: [],
     toMac: [],
-    sockets: { mac: null, iphone: null },
-    deliver(role, frame) {
-      const target = role === "mac" ? state.sockets.mac : state.sockets.iphone;
+    sessions: new Map<string, RelaySession>(),
+    deliver(sessionId, role, frame) {
+      const session = state.sessions.get(sessionId);
+      const target = session ? (role === "mac" ? session.mac : session.iphone) : null;
       if (target) target.push(frame);
     },
-    forget(role, socket) {
-      if (role === "mac" && state.sockets.mac === socket) state.sockets.mac = null;
-      if (role === "iphone" && state.sockets.iphone === socket) state.sockets.iphone = null;
+    forget(sessionId, role, socket) {
+      const session = state.sessions.get(sessionId);
+      if (!session) return;
+      if (session[role] === socket) session[role] = null;
+      if (!session.mac && !session.iphone) state.sessions.delete(sessionId);
     },
   };
 
   const relay: MemoryRelay = {
     toPhone: state.toPhone,
     toMac: state.toMac,
-    connector: async (_url, headers) => {
+    connector: async (url, headers) => {
       const role = (headers["x-role"] ?? "") === "iphone" ? "iphone" : "mac";
-      if (role === "iphone" && state.sockets.mac === null) {
+      const sessionId = relaySessionIdOf(url);
+      const existing = state.sessions.get(sessionId);
+      if (role === "iphone" && !existing?.mac) {
         // The relay refuses phones that cannot find an online Mac.
-        const socket = new MemorySocket(state, "iphone");
+        const socket = new MemorySocket(state, "iphone", sessionId);
         socket.shutdownByPeer(4002, "SESSION_UNAVAILABLE");
         return socket;
       }
-      if (role === "mac" && state.sockets.mac) {
-        state.sockets.mac.shutdownByPeer(4001, "MAC_REPLACED");
+      if (role === "mac" && existing?.mac) {
+        existing.mac.shutdownByPeer(4001, "MAC_REPLACED");
       }
-      if (role === "iphone" && state.sockets.iphone) {
-        state.sockets.iphone.shutdownByPeer(4003, "IPHONE_REPLACED");
+      if (role === "iphone" && existing?.iphone) {
+        existing.iphone.shutdownByPeer(4003, "IPHONE_REPLACED");
       }
-      const socket = new MemorySocket(state, role);
-      state.sockets[role] = socket;
+      const session = existing ?? { mac: null, iphone: null };
+      state.sessions.set(sessionId, session);
+      const socket = new MemorySocket(state, role, sessionId);
+      session[role] = socket;
       return socket;
     },
     closePhone(code, reason) {
-      state.sockets.iphone?.shutdownByPeer(code, reason);
+      for (const session of state.sessions.values()) session.iphone?.shutdownByPeer(code, reason);
     },
     closeMac(code, reason) {
-      state.sockets.mac?.shutdownByPeer(code, reason);
+      for (const session of state.sessions.values()) session.mac?.shutdownByPeer(code, reason);
     },
     phoneOnline() {
-      return state.sockets.iphone !== null;
+      return anySocket(state, "iphone");
     },
     macOnline() {
-      return state.sockets.mac !== null;
+      return anySocket(state, "mac");
     },
   };
 
   // `closePhone`/`closeMac` are typed on the interface; the sockets update the
-  // online flags by removing themselves from `state.sockets`.
+  // online flags by removing themselves from their session.
   return relay;
+}
+
+function anySocket(state: MemoryRelayState, role: "mac" | "iphone"): boolean {
+  for (const session of state.sessions.values()) {
+    if (session[role]) return true;
+  }
+  return false;
 }

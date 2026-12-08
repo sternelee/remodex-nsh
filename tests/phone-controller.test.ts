@@ -88,6 +88,78 @@ test("pairing a payload stores the trusted Mac and exposes the session", async (
   bridge.stop();
 });
 
+test("a second Mac joins the list and the phone can switch back and forget one", async () => {
+  const relay = createMemoryRelay();
+  const store = createMemoryProfileStore();
+  // Stands in for the relay's trusted-session resolve: it picks the session for
+  // the Mac the phone asks about, which is exactly what the real endpoint does.
+  const directory = new Map<string, { sessionId: string; macIdentityPublicKey: string; displayName: string }>();
+  const makeBridge = async (sessionId: string, displayName: string) => {
+    const identity = await generateDeviceIdentity(`dev_${sessionId}`);
+    const bridge = createBridgeSession({
+      sessionId,
+      relayUrl: "wss://relay.test",
+      displayName,
+      identity: identity.identity,
+      connector: relay.connector,
+      codex: fakeCodex().io,
+      account: { readStatus: async () => ({ status: "authenticated", email: "dev@example.com" }) },
+    });
+    bridge.start();
+    const payload = bridge.pairingPayloadText();
+    const parsed = JSON.parse(payload) as { macDeviceId: string; macIdentityPublicKey: string };
+    directory.set(parsed.macDeviceId, {
+      sessionId,
+      macIdentityPublicKey: parsed.macIdentityPublicKey,
+      displayName,
+    });
+    return bridge;
+  };
+  const first = await makeBridge("session_first", "First Mac");
+  const second = await makeBridge("session_second", "Second Mac");
+  const controller = createPhoneController({
+    store,
+    connector: relay.connector,
+    post: async (_url, body) => {
+      const asked = (body as { macDeviceId?: string }).macDeviceId ?? "";
+      const entry = directory.get(asked);
+      if (!entry) return { status: 404, body: { error: "session_unavailable" } };
+      return { status: 200, body: { ok: true, macDeviceId: asked, ...entry } };
+    },
+    reconnect: false,
+  });
+
+  expect((await controller.connect(first.pairingPayloadText())).ok).toBe(true);
+  expect((await controller.connect(second.pairingPayloadText())).ok).toBe(true);
+  expect(controller.trustedMacs().map((mac) => mac.displayName)).toEqual(["Second Mac", "First Mac"]);
+  expect(controller.activeMacId()).toBe("dev_session_second");
+
+  const switched = await controller.switchToMac("dev_session_first");
+  expect(switched.ok).toBe(true);
+  expect(controller.activeMacId()).toBe("dev_session_first");
+  expect(controller.snapshot().displayName).toBe("First Mac");
+
+  await controller.forgetMac("dev_session_first");
+  expect(controller.trustedMacs().map((mac) => mac.displayName)).toEqual(["Second Mac"]);
+  expect(controller.snapshot().state).toBe("idle");
+
+  // The surviving list is what a restarted phone reads back.
+  const restarted = createPhoneController({
+    store,
+    connector: relay.connector,
+    post: async () => ({ status: 404, body: { error: "session_unavailable" } }),
+    reconnect: false,
+  });
+  await restarted.ready();
+  restarted.refresh();
+  expect(restarted.trustedMacs().map((mac) => mac.displayName)).toEqual(["Second Mac"]);
+  expect(restarted.activeMacId()).toBe("dev_session_second");
+  restarted.stop();
+  controller.stop();
+  first.stop();
+  second.stop();
+});
+
 test("a malformed pairing payload is rejected without dropping the connection", async () => {
   const { bridge, controller } = await rig();
   const result = await controller.connect("not a pairing payload");

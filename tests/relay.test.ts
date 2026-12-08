@@ -2,6 +2,7 @@
 // trusted-session resolution.
 
 import { test, expect } from "nsh/test";
+import { createMemoryRelay, relaySessionIdOf } from "../src/client/memory-relay";
 import {
   parseRelayEndpoints,
   buildRelaySocketUrl,
@@ -337,4 +338,39 @@ test("trusted resolve maps relay responses and errors", async () => {
   } catch (error) {
     expect((error as RelayResolveError).code).toBe("invalid_response");
   }
+});
+
+test("one in-memory relay serves two Macs in independent sessions", async () => {
+  const relay = createMemoryRelay();
+  const mac = (sessionId: string) =>
+    relay.connector(`wss://relay.test/relay/${sessionId}?role=mac`, { "x-role": "mac" });
+  const phone = (sessionId: string) =>
+    relay.connector(`wss://relay.test/relay/${sessionId}?role=iphone`, { "x-role": "iphone" });
+  const firstMac = await mac("session_a");
+  const secondMac = await mac("session_b");
+  // Neither Mac socket replaced the other: both are still open.
+  expect(firstMac.closeCode).toBe(null);
+  expect(secondMac.closeCode).toBe(null);
+  const phoneA = await phone("session_a");
+  expect(phoneA.closeCode).toBe(null);
+  await phoneA.write("hello A");
+  await firstMac.read();
+  expect(relay.toMac[relay.toMac.length - 1]).toBe("hello A");
+  await firstMac.write("reply A");
+  await phoneA.read();
+  expect(relay.toPhone[relay.toPhone.length - 1]).toBe("reply A");
+  // A phone that names a session nobody serves is refused, not routed elsewhere.
+  const stranger = await phone("session_missing");
+  expect(stranger.closeCode).toBe(4002);
+  await phoneA.close();
+  await firstMac.close();
+  await secondMac.close();
+  expect(relay.phoneOnline()).toBe(false);
+  expect(relay.macOnline()).toBe(false);
+});
+
+test("relaySessionIdOf reads the session from a socket URL", () => {
+  expect(relaySessionIdOf("wss://relay.test/relay/abc123?role=mac")).toBe("abc123");
+  expect(relaySessionIdOf("wss://relay.test/relay/a%20b")).toBe("a b");
+  expect(relaySessionIdOf("wss://relay.test")).toBe("default");
 });

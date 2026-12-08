@@ -135,6 +135,17 @@ export function previewPhoneController(): PhoneUiController {
       linked = false;
       snapshot = { ...snapshot, state: "idle" };
     },
+    ready: async () => undefined,
+    trustedMacs: () => [
+      {
+        macDeviceId: "preview-mac",
+        relayUrl: "wss://relay.remodex.dev",
+        displayName: "Studio Mac (preview)",
+      },
+    ],
+    activeMacId: () => "preview-mac",
+    forgetMac: async () => undefined,
+    switchToMac: async () => ({ ok: false, message: "The preview host has no relay connection." }),
     listThreads: async () => sample,
     listArchivedThreads: async () => [],
     readWorkspaceImage: async (path: string) => ({

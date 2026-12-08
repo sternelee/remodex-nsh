@@ -5,7 +5,14 @@
 // controller is exercised headlessly in tests.
 
 import { createPhoneSession, type PhoneConnectionState, type PhoneSession } from "../client/phone-session";
-import { createMemoryProfileStore, type PhoneProfile, type PhoneProfileStore } from "../client/profile";
+import {
+  activeTrustedMac,
+  createMemoryProfileStore,
+  trustedMacsOf,
+  type PhoneProfile,
+  type PhoneProfileStore,
+  type TrustedMacRecord,
+} from "../client/profile";
 import type { RelayConnector } from "../relay/client";
 import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
@@ -183,6 +190,11 @@ export interface PhoneConnectResult {
 export interface PhoneUiController {
   snapshot(): PhoneUiSnapshot;
   refresh(): void;
+  /**
+   * Resolves once the stored profile is in memory. The trusted-Mac list is read
+   * from disk at construction, so the pair screen can render it before a connect.
+   */
+  ready(): Promise<void>;
   /** Pairs with a pasted payload, or reconnects to the remembered Mac. */
   connect(pairingText?: string): Promise<PhoneConnectResult>;
   /**
@@ -197,6 +209,14 @@ export interface PhoneUiController {
    */
   readPairingImage(bytes: Uint8Array): Promise<PairingCodeRead>;
   disconnect(): void;
+  /** Every Mac this phone trusts, in the order they were paired. */
+  trustedMacs(): TrustedMacRecord[];
+  /** The Mac the phone is driving right now, if any. */
+  activeMacId(): string | null;
+  /** Forgets one Mac; the active one is disconnected on the way out. */
+  forgetMac(macDeviceId: string): Promise<void>;
+  /** Points the phone at another trusted Mac and connects to it. */
+  switchToMac(macDeviceId: string): Promise<PhoneConnectResult>;
   listThreads(): Promise<ThreadSummary[]>;
   /** Server-archived tasks, so the archived screen is not an empty placeholder. */
   listArchivedThreads(): Promise<ThreadSummary[]>;
@@ -504,6 +524,18 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // Pinned tasks are a phone-side preference, kept next to the trusted Mac so a
   // relaunch restores the same sidebar sections.
   const pinnedIds: string[] = [...(profile.pinnedThreadIds ?? [])];
+  // The trusted Macs live in the profile, which is read once at construction so
+  // the pair screen can list them before anything connects.
+  const profileHydration: Promise<void> = (async () => {
+    const stored = await store.load().catch(() => null);
+    // An empty device id means nothing has claimed the profile yet; a profile
+    // passed in (or already created by a connect) always wins over the store.
+    if (!stored || profile.phoneDeviceId) return;
+    profile = stored;
+    pinnedIds.length = 0;
+    pinnedIds.push(...(stored.pinnedThreadIds ?? []));
+    publish();
+  })();
   // `model/list` runs once per connection; the catalog changes with the account,
   // not with the task, and the picker can force a refresh.
   let modelCatalog: PhoneModelOption[] = [];
@@ -805,6 +837,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
 
   async function ensureIdentity(): Promise<IdentityWithKey> {
     if (identity) return identity;
+    await profileHydration;
     if (!profile.phoneDeviceId || !profile.stored.x) {
       profile = await createPhoneProfile(store);
     }
@@ -822,20 +855,75 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   }
 
   async function rememberMac(pairing: PairingPayload): Promise<void> {
+    const active = activeTrustedMac(profile);
     // A different Mac starts its own sign-in, so the old one's is not resumed.
-    if (profile.trustedMac && profile.trustedMac.macDeviceId !== pairing.macDeviceId) {
+    if (active && active.macDeviceId !== pairing.macDeviceId) {
       pendingLogin = null;
       pendingCallback = null;
     }
+    const record: TrustedMacRecord = {
+      macDeviceId: pairing.macDeviceId,
+      relayUrl: pairing.relay,
+      displayName: pairing.displayName ?? "Mac",
+    };
+    // Pairing again with a known Mac updates its row instead of duplicating it.
+    const others = trustedMacsOf(profile).filter(
+      (entry) => entry.macDeviceId !== pairing.macDeviceId,
+    );
     profile = {
       ...profile,
-      trustedMac: {
-        macDeviceId: pairing.macDeviceId,
-        relayUrl: pairing.relay,
-        displayName: pairing.displayName ?? "Mac",
-      },
+      trustedMac: record,
+      trustedMacs: [record, ...others],
+      activeMacId: record.macDeviceId,
     };
     await store.save(profile).catch(() => undefined);
+  }
+
+  /** Forgets one Mac, disconnecting first when it is the one in use. */
+  async function forgetMac(macDeviceId: string): Promise<void> {
+    const macs = trustedMacsOf(profile);
+    const remaining = macs.filter((entry) => entry.macDeviceId !== macDeviceId);
+    const wasActive = (profile.activeMacId ?? profile.trustedMac?.macDeviceId) === macDeviceId;
+    if (wasActive) {
+      if (session) session.stop();
+      session = null;
+      pendingLogin = null;
+      pendingCallback = null;
+      accountAlerts.length = 0;
+    }
+    const next = remaining[0];
+    profile = {
+      ...profile,
+      trustedMacs: remaining,
+      trustedMac: next,
+      activeMacId: next?.macDeviceId,
+      ...(wasActive ? { pendingLogin: undefined, pendingLoginCallback: undefined } : {}),
+    };
+    await store.save(profile).catch(() => undefined);
+    publish();
+  }
+
+  /** Switches the trusted Mac the phone drives, then connects to it. */
+  async function switchToMac(macDeviceId: string): Promise<PhoneConnectResult> {
+    const macs = trustedMacsOf(profile);
+    const target = macs.find((entry) => entry.macDeviceId === macDeviceId);
+    if (!target) {
+      return { ok: false, message: "That Mac is not paired with this phone anymore." };
+    }
+    if (session) session.stop();
+    session = null;
+    pendingLogin = null;
+    pendingCallback = null;
+    profile = {
+      ...profile,
+      trustedMac: target,
+      trustedMacs: macs,
+      activeMacId: target.macDeviceId,
+      pendingLogin: undefined,
+      pendingLoginCallback: undefined,
+    };
+    await store.save(profile).catch(() => undefined);
+    return await connect();
   }
 
   /**
@@ -957,6 +1045,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   }
 
   async function connect(pairingText?: string): Promise<PhoneConnectResult> {
+    await profileHydration;
     // A sign-in that was still valid when the phone last stopped resumes here.
     restoreLoginState();
     let pairing: PairingPayload | null = null;
@@ -1162,6 +1251,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       session = null;
       publish();
     },
+    ready: () => profileHydration,
+    trustedMacs: () => trustedMacsOf(profile),
+    activeMacId: () => activeTrustedMac(profile)?.macDeviceId ?? null,
+    forgetMac,
+    switchToMac,
     skills: async (cwds = [], forceReload = false) => {
       const current = requireSession("Loading skills");
       const normalized = cwds.map((entry) => entry.trim()).filter((entry) => entry.length > 0);

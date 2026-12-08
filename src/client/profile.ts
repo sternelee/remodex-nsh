@@ -35,7 +35,12 @@ export interface StoredLoginCallback {
 export interface PhoneProfile {
   phoneDeviceId: string;
   stored: StoredKeyPair;
+  /** The Mac this phone was last driving; kept for older profiles and readers. */
   trustedMac?: TrustedMacRecord;
+  /** Every Mac this phone trusts, so a phone can drive more than one machine. */
+  trustedMacs?: TrustedMacRecord[];
+  /** Which entry of `trustedMacs` the phone is connected to. */
+  activeMacId?: string;
   pendingLogin?: StoredPendingLogin;
   pendingLoginCallback?: StoredLoginCallback;
   /** Tasks the user pinned in the sidebar, in pin order. */
@@ -60,6 +65,8 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
     phoneDeviceId?: unknown;
     stored?: unknown;
     trustedMac?: unknown;
+    trustedMacs?: unknown;
+    activeMacId?: unknown;
     pendingLogin?: unknown;
     pendingLoginCallback?: unknown;
     pinnedThreadIds?: unknown;
@@ -78,7 +85,35 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
       };
     }
   }
+  const macs: TrustedMacRecord[] = [];
+  const pushMac = (entry: unknown): void => {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
+    const mac = entry as { macDeviceId?: unknown; relayUrl?: unknown; displayName?: unknown };
+    if (typeof mac.macDeviceId !== "string" || !mac.macDeviceId.trim()) return;
+    if (typeof mac.relayUrl !== "string" || !mac.relayUrl.trim()) return;
+    if (macs.some((existing) => existing.macDeviceId === mac.macDeviceId)) return;
+    macs.push({
+      macDeviceId: mac.macDeviceId,
+      relayUrl: mac.relayUrl,
+      displayName: typeof mac.displayName === "string" && mac.displayName.trim() ? mac.displayName : "Mac",
+    });
+  };
+  if (Array.isArray(record.trustedMacs)) {
+    for (const entry of record.trustedMacs) pushMac(entry);
+  }
+  if (typeof record.activeMacId === "string" && record.activeMacId.trim()) {
+    profile.activeMacId = record.activeMacId.trim();
+  }
+  if (macs.length > 0) profile.trustedMacs = macs;
   const pending = record.pendingLogin;
+  if (profile.trustedMac) {
+    const list = profile.trustedMacs ?? [];
+    if (!list.some((entry) => entry.macDeviceId === profile.trustedMac?.macDeviceId)) {
+      list.unshift(profile.trustedMac);
+    }
+    profile.trustedMacs = list;
+    if (!profile.activeMacId) profile.activeMacId = profile.trustedMac.macDeviceId;
+  }
   if (pending && typeof pending === "object" && !Array.isArray(pending)) {
     const login = pending as {
       macDeviceId?: unknown;
@@ -140,15 +175,41 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
 }
 
 export function serializePhoneProfile(profile: PhoneProfile): string {
+  const macs = trustedMacsOf(profile);
+  const active = activeTrustedMac(profile);
   return JSON.stringify({
     version: 1,
     phoneDeviceId: profile.phoneDeviceId,
     stored: profile.stored,
-    trustedMac: profile.trustedMac ?? null,
+    trustedMac: active ?? null,
+    trustedMacs: macs,
+    activeMacId: active?.macDeviceId ?? null,
     pendingLogin: profile.pendingLogin ?? null,
     pendingLoginCallback: profile.pendingLoginCallback ?? null,
     pinnedThreadIds: profile.pinnedThreadIds ?? [],
   });
+}
+
+/** Every Mac the phone trusts, with the legacy single record folded in. */
+export function trustedMacsOf(profile: PhoneProfile): TrustedMacRecord[] {
+  const list = (profile.trustedMacs ?? []).filter(
+    (entry) => entry.macDeviceId && entry.relayUrl,
+  );
+  if (profile.trustedMac && !list.some((entry) => entry.macDeviceId === profile.trustedMac?.macDeviceId)) {
+    list.unshift(profile.trustedMac);
+  }
+  return list;
+}
+
+/** The Mac the phone is currently driving, if any. */
+export function activeTrustedMac(profile: PhoneProfile): TrustedMacRecord | undefined {
+  const list = trustedMacsOf(profile);
+  const wanted = profile.activeMacId;
+  if (wanted) {
+    const match = list.find((entry) => entry.macDeviceId === wanted);
+    if (match) return match;
+  }
+  return profile.trustedMac ?? list[0];
 }
 
 /** Text-backed store, used by the desktop wiring and by tests. */
