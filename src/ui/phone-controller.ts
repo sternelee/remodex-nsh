@@ -312,6 +312,13 @@ export interface PhoneUiController {
   /** The Codex pet packages the Mac has, with their sprite sheets on request. */
   pets(includeData?: boolean): Promise<PetCatalogEntry[]>;
   openThreadModel(threadId: string): ThreadModel | null;
+  /**
+   * Re-reads every task this phone has open. Notifications that arrived while the
+   * link was down are gone, so a reconnected phone cannot trust its cached rows —
+   * least of all whether a turn is still running and Stop should be showing.
+   * Returns the ids it could not refresh.
+   */
+  recoverOpenThreads(): Promise<string[]>;
   sendPrompt(threadId: string, text: string): Promise<string | null>;
   /** Sends a prompt with local image attachments (base64) as `turn/start` input parts. */
   sendPromptWithImages(
@@ -628,6 +635,35 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let rateLimits: PhoneRateLimitBucket[] = [];
   const pendingHandlers: Array<() => void> = [];
   /** Re-subscribes every followed thread after a gap or a reconnect. */
+  async function loadThreadModel(threadId: string): Promise<ThreadModel> {
+    const current = requireSession("Opening the task");
+    const model = getModel(threadId);
+    const paged = await hydrateThreadHistory(current, threadId, model);
+    // Older runtimes keep one read for metadata and history together.
+    const value = paged ? paged : ((await current.readThread(threadId)) as JsonValue);
+    if (paged === null) model.applyThreadRead(value);
+    // The row carries what the Mac will actually use on the next turn, so the
+    // composer opens on those values instead of the previous switch state.
+    const stored = threadRuntimeSettings(value);
+    if (stored) applyRuntimeSettings(threadId, stored);
+    return model;
+  }
+
+  async function recoverOpenThreads(): Promise<string[]> {
+    if (!session || session.state() !== "encrypted") return [];
+    const open = [...models.keys()];
+    const failed: string[] = [];
+    for (const threadId of open) {
+      try {
+        await loadThreadModel(threadId);
+      } catch {
+        failed.push(threadId);
+      }
+    }
+    if (open.length) publish();
+    return failed;
+  }
+
   async function resyncActivity(): Promise<void> {
     const live = session;
     if (!live || snapshot.state !== "encrypted") return;
@@ -1251,7 +1287,18 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       reconnect: config.reconnect ?? true,
       now,
     });
+    let linkWasEncrypted = false;
     session.onStateChange(() => {
+      const state = session?.state() ?? "idle";
+      // Catching up after a drop: the events sent while the socket was down are
+      // lost, so open tasks are re-read and activity is re-subscribed.
+      if (state === "encrypted" && !linkWasEncrypted) {
+        linkWasEncrypted = true;
+        void recoverOpenThreads().catch(() => undefined);
+        void resyncActivity().catch(() => undefined);
+      } else if (state !== "encrypted") {
+        linkWasEncrypted = false;
+      }
       publish();
     });
     session.onServerRequest(() => {
@@ -1756,19 +1803,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       const value = (await current.readThread(threadId)) as JsonValue;
       return threadMessageLines(value, 40);
     },
-    threadModel: async (threadId) => {
-      const current = requireSession("Opening the task");
-      const model = getModel(threadId);
-      const paged = await hydrateThreadHistory(current, threadId, model);
-      // Older runtimes keep one read for metadata and history together.
-      const value = paged ? paged : ((await current.readThread(threadId)) as JsonValue);
-      if (paged === null) model.applyThreadRead(value);
-      // The row carries what the Mac will actually use on the next turn, so the
-      // composer opens on those values instead of the previous switch state.
-      const stored = threadRuntimeSettings(value);
-      if (stored) applyRuntimeSettings(threadId, stored);
-      return model;
-    },
+    threadModel: (threadId) => loadThreadModel(threadId),
     hasOlderTurns: (threadId) => turnCursors.has(threadId),
     loadOlderTurns: (threadId) => fetchOlderTurns(threadId),
     steerTurn: async (threadId, text, turnId) => {
@@ -1908,6 +1943,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     },
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
+    recoverOpenThreads,
     turnOptions: (threadId) => turnOptionsFor(threadId),
     bridgeInfo,
     terminalOutput,

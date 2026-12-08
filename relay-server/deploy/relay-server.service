@@ -1,0 +1,37 @@
+# systemd unit for the self-hosted Remodex relay.
+#
+# Installed by `relay-server.sh install --systemd` (which fills in User/Group
+# from RELAY_USER) or by hand:
+#   cp relay-server.service /etc/systemd/system/remodex-relay.service
+#   systemctl daemon-reload && systemctl enable --now remodex-relay
+#
+# The relay logs to stdout, so `journalctl -u remodex-relay -f` shows everything.
+
+[Unit]
+Description=Remodex relay server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=remodex
+Group=remodex
+EnvironmentFile=-/etc/remodex/relay-server.env
+ExecStart=/opt/remodex/remodex-relay
+Restart=always
+RestartSec=2
+LimitNOFILE=65536
+
+# Hardening: the relay is stateless and listens on an unprivileged port.
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

@@ -170,6 +170,52 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   second.stop();
 });
 
+test("a reconnected phone re-reads the tasks it has open", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  // Open a task once; the runtime refuses turn paging so the read is the fallback.
+  const model = controller.threadModel("thread_live");
+  await waitFor(() => codex.sent.length > 0);
+  codex.deliver({ jsonrpc: "2.0", id: codex.lastRequest().id, error: { code: -32601, message: "Method not found" } });
+  await waitFor(() => codex.lastRequest().method === "thread/read");
+  expect(codex.sent.length).toBeGreaterThan(0);
+  const firstRead = codex.lastRequest();
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: firstRead.id,
+    result: { thread: { id: "thread_live", title: "Long run", turns: [] } },
+  });
+  expect((await model).thread()?.id).toBe("thread_live");
+
+  // While the link was down a turn started and never reported its completion.
+  const beforeRecovery = codex.sent.length;
+  const recovery = controller.recoverOpenThreads();
+  await waitFor(() => codex.sent.length > beforeRecovery && codex.lastRequest().method === "thread/read");
+  const secondRead = codex.lastRequest();
+  expect(secondRead.id).not.toBe(firstRead.id);
+  expect((secondRead.params as Record<string, unknown>).threadId).toBe("thread_live");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: secondRead.id,
+    result: {
+      thread: {
+        id: "thread_live",
+        title: "Long run",
+        turns: [{ id: "turn_missed", status: "in_progress", items: [] }],
+      },
+    },
+  });
+  // The re-read carries no failures, and the model now knows a turn is running.
+  expect(await recovery).toEqual([]);
+  // One re-read per open task, and the task is still the one this phone holds.
+  const reads = codex.sent.filter((raw) => raw.includes('"thread/read"')).length;
+  expect(reads).toBe(2);
+  expect((await controller.openThreadModel("thread_live"))?.thread()?.id).toBe("thread_live");
+  controller.stop();
+  bridge.stop();
+});
+
 test("the phone keeps a readable shell buffer and sends whole command lines", async () => {
   // A shell that records what it is told and replays a colour-coded prompt.
   const written: string[] = [];

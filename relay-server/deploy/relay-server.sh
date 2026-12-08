@@ -19,33 +19,33 @@ PROG="remodex-relay"
 self="$0"
 case "$self" in
     */*) ;;
-    *) self="$(command -v -- "$self" 2>/dev/null || printf '%s' "$self")" ;;
+    *) self="$(command -v "$self" 2>/dev/null || printf '%s' "$self")" ;;
 esac
 case "$self" in
     /*) ;;
     *) self="$PWD/$self" ;;
 esac
 SCRIPT_PATH="$self"
-SCRIPT_DIR="${SCRIPT_PATH%/*}"
+SCRIPT_DIR="$(dirname -- "$SCRIPT_PATH")"
 
-# --- defaults (overridable via env file or environment) -----------------------
+# --- settings (env file > defaults, caller's environment > env file) ----------
+RELAY_ENV_FILE="${RELAY_ENV_FILE:-/etc/remodex/relay-server.env}"
 RELAY_BIN=""                             # default: next to this script, else /opt/remodex/remodex-relay
 RELAY_USER=""                            # drop to this user when started as root ("" = keep the current user)
 RELAY_PID_FILE=""                        # default: /var/run/remodex-relay/relay.pid
 RELAY_LOG_FILE=""                        # default: /var/log/remodex-relay/relay.log
-RELAY_ENV_FILE="${RELAY_ENV_FILE:-/etc/remodex/relay-server.env}"
 RELAY_HEALTH_URL=""                      # default: derived from REMODEX_RELAY_BIND
-RELAY_START_TIMEOUT="${RELAY_START_TIMEOUT:-15}"
-RELAY_STOP_TIMEOUT="${RELAY_STOP_TIMEOUT:-20}"
-RELAY_LOG_MAX_BYTES="${RELAY_LOG_MAX_BYTES:-52428800}"   # rotate relay.log -> relay.log.1 above this size
-RELAY_LOG_LINES="${RELAY_LOG_LINES:-100}"                # lines shown by `logs`
+RELAY_START_TIMEOUT=""                   # seconds to wait for /health after start (default 15)
+RELAY_STOP_TIMEOUT=""                    # seconds to wait after SIGTERM before SIGKILL (default 20)
+RELAY_LOG_MAX_BYTES=""                   # rotate relay.log -> relay.log.1 above this size (default 50 MiB)
+RELAY_LOG_LINES=""                       # lines shown by `logs` (default 100)
 
 DEFAULT_BIN_DIR="/opt/remodex"
 DEFAULT_PID_FILE="/var/run/remodex-relay/relay.pid"
 DEFAULT_LOG_FILE="/var/log/remodex-relay/relay.log"
 
-# Variables that keep the caller's value when the env file also sets them.
-PROTECTED_VARS="$PROTECTED_VARS RELAY_BIN RELAY_USER RELAY_PID_FILE RELAY_LOG_FILE RELAY_ENV_FILE \
+# These keep the caller's value when the env file also sets them.
+PROTECTED_VARS="RELAY_BIN RELAY_USER RELAY_PID_FILE RELAY_LOG_FILE RELAY_ENV_FILE \
 RELAY_HEALTH_URL RELAY_START_TIMEOUT RELAY_STOP_TIMEOUT RELAY_LOG_MAX_BYTES RELAY_LOG_LINES \
 REMODEX_RELAY_BIND REMODEX_RELAY_GRACE_MS REMODEX_RELAY_DETAILED_HEALTH \
 REMODEX_APNS_KEY_ID REMODEX_APNS_TEAM_ID REMODEX_APNS_TOPIC REMODEX_APNS_PRIVATE_KEY \
@@ -56,15 +56,22 @@ info() { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 hint() { printf '       %s\n' "$*" >&2; }
-
-# --- configuration ------------------------------------------------------------
+as_root() { [ "$(id -u)" = "0" ]; }
 is_set() { eval "test -n \"\${$1+1}\""; }
 
+require_binary() {
+    [ -x "$RELAY_BIN" ] && return 0
+    hint "expected the binary at $RELAY_BIN"
+    hint "upload it next to this script, run '$PROG install', or set RELAY_BIN"
+    die "binary not found or not executable"
+}
+
+# --- configuration ------------------------------------------------------------
 # Source the env file (if readable) and export everything it defines. Values the
 # caller already exported win over the file, so `REMODEX_RELAY_BIND=... relay-server.sh run`
 # behaves the way you would expect.
 load_env_file() {
-    [ -n "$RELAY_ENV_FILE" ] && [ -r "$RELAY_ENV_FILE" ] || return 0
+    [ -r "$RELAY_ENV_FILE" ] || return 0
     __saved=""
     for __name in $PROTECTED_VARS; do
         if is_set "$__name"; then
@@ -93,8 +100,16 @@ resolve_defaults() {
             RELAY_BIN="$DEFAULT_BIN_DIR/remodex-relay"
         fi
     fi
+    case "$RELAY_BIN" in
+        /*) ;;
+        *) RELAY_BIN="$PWD/${RELAY_BIN#./}" ;;
+    esac
     [ -n "$RELAY_PID_FILE" ] || RELAY_PID_FILE="$DEFAULT_PID_FILE"
     [ -n "$RELAY_LOG_FILE" ] || RELAY_LOG_FILE="$DEFAULT_LOG_FILE"
+    [ -n "$RELAY_START_TIMEOUT" ] || RELAY_START_TIMEOUT=15
+    [ -n "$RELAY_STOP_TIMEOUT" ] || RELAY_STOP_TIMEOUT=20
+    [ -n "$RELAY_LOG_MAX_BYTES" ] || RELAY_LOG_MAX_BYTES=$((50 * 1024 * 1024))
+    [ -n "$RELAY_LOG_LINES" ] || RELAY_LOG_LINES=100
 }
 
 bind_address() { printf '%s' "${REMODEX_RELAY_BIND:-0.0.0.0:8787}"; }
@@ -108,7 +123,7 @@ health_url() {
     host="${bind%:*}"
     port="${bind##*:}"
     case "$host" in
-        ""|0.0.0.0|"*"|::) host="127.0.0.1" ;;
+        ""|0.0.0.0|"*"|"::"|"::0") host="127.0.0.1" ;;
         "[::]") host="[::1]" ;;
     esac
     printf 'http://%s:%s/health\n' "$host" "$port"
@@ -129,26 +144,13 @@ check_http() {
 }
 
 # --- process helpers ------------------------------------------------------------
-pid_alive() {
-    kill -0 "$1" 2>/dev/null || { [ -d "/proc/$1" ] || ps -p "$1" >/dev/null 2>&1; } || return 1
-    state="$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' ')"
-    case "$state" in Z*) return 1 ;; esac   # zombie: exited but not reaped yet
-    return 0
-}
-
-# Executable name of a pid (Linux: /proc/<pid>/exe, falling back to comm when the
-# process belongs to another user; elsewhere: ps).
+# Process name (comm) of a pid: Linux reads /proc, elsewhere falls back to ps.
 proc_name() {
     if [ -d "/proc/$1" ]; then
-        if exe="$(readlink "/proc/$1/exe" 2>/dev/null)" && [ -n "$exe" ]; then
-            exe="${exe% (deleted)}"
-            printf '%s\n' "${exe##*/}"
-            return 0
-        fi
-        cat "/proc/$1/comm" 2>/dev/null
+        IFS= read -r n <"/proc/$1/comm" 2>/dev/null && printf '%s' "$n"
         return 0
     fi
-    ps -o comm= -p "$1" 2>/dev/null | tr -d ' '
+    ps -o comm= -p "$1" 2>/dev/null | tr -d ' \n'
 }
 
 # Guard against killing an unrelated process that reused a stale pid.
@@ -156,18 +158,58 @@ pid_is_relay() {
     name="${RELAY_BIN##*/}"
     found="$(proc_name "$1")"
     [ -n "$found" ] || return 1
+    found="${found##*/}"
     [ "$found" = "$name" ] || [ "$found" = "${name:0:15}" ]
+}
+
+pid_alive() {
+    if kill -0 "$1" 2>/dev/null; then :; else
+        { [ -d "/proc/$1" ] || ps -p "$1" >/dev/null 2>&1; } || return 1   # exists but owned by someone else
+    fi
+    if [ -r "/proc/$1/stat" ]; then
+        # State letter after the closing parenthesis of the comm field; Z = zombie.
+        IFS= read -r st <"/proc/$1/stat" 2>/dev/null || return 0
+        st="${st##*) }"
+        [ "${st%% *}" = "Z" ] && return 1
+    else
+        st="$(ps -o stat= -p "$1" 2>/dev/null | tr -d ' \n')"
+        case "$st" in Z*) return 1 ;; esac
+    fi
+    return 0
+}
+
+# "user uptime" of a pid for `status`.
+proc_details() {
+    if [ -r "/proc/$1/stat" ] && [ -r /proc/uptime ]; then
+        user="$(ls -ld "/proc/$1" 2>/dev/null | awk '{print $3}')"
+        IFS= read -r st <"/proc/$1/stat" 2>/dev/null
+        # shellcheck disable=SC2086
+        set -- ${st##*) }
+        start_ticks="${20:-0}"
+        now="$(cut -d. -f1 /proc/uptime 2>/dev/null)"
+        tck="$(getconf CLK_TCK 2>/dev/null)"
+        case "$start_ticks$now$tck" in *[!0-9]*) start_ticks=0; now=0; tck=100 ;; esac
+        [ -n "$tck" ] || tck=100
+        secs=$((now - start_ticks / tck))
+        [ "$secs" -ge 0 ] || secs=0
+        if [ "$secs" -ge 86400 ]; then up="$((secs / 86400))d$((secs % 86400 / 3600))h"
+        elif [ "$secs" -ge 3600 ]; then up="$((secs / 3600))h$((secs % 3600 / 60))m"
+        else up="$((secs / 60))m$((secs % 60))s"; fi
+    else
+        user="$(ps -o user= -p "$1" 2>/dev/null | tr -d ' \n')"
+        up="$(ps -o etime= -p "$1" 2>/dev/null | tr -d ' \n')"
+    fi
+    printf '%s %s' "$user" "$up"
 }
 
 read_pidfile() {
     [ -r "$RELAY_PID_FILE" ] || return 0
-    # Accept "1234" as well as "1234 <anything>" layouts.
     read -r pid _ <"$RELAY_PID_FILE" 2>/dev/null && printf '%s' "$pid"
+    return 0
 }
 
 write_pidfile() {
-    tmp="$RELAY_PID_FILE.tmp.$$"
-    printf '%s\n' "$1" >"$tmp" && mv -f "$tmp" "$RELAY_PID_FILE"
+    printf '%s\n' "$1" >"$RELAY_PID_FILE.tmp.$$" && mv -f "$RELAY_PID_FILE.tmp.$$" "$RELAY_PID_FILE"
 }
 
 # Every live instance of the binary, space separated. Scans /proc so it also
@@ -179,7 +221,7 @@ find_relay_pids() {
         for d in /proc/[0-9]*; do
             p="${d#/proc/}"
             [ "$p" = "$$" ] && continue
-            n="$(proc_name "$p")"
+            IFS= read -r n <"$d/comm" 2>/dev/null || continue
             if [ "$n" = "$name" ] || [ "$n" = "${name:0:15}" ]; then
                 found="$found $p"
             fi
@@ -211,16 +253,17 @@ relay_pids() {
 first_pid() { printf '%s' "${RELAY_PIDS%% *}"; }
 
 # --- privileges and directories -----------------------------------------------
-as_root() { [ "$(id -u)" = "0" ]; }
+shell_quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
 
-# When started as root with RELAY_USER configured, re-exec as that user so the
-# daemon never runs as root. Runtime directories are created first and handed over.
+# When invoked as root with RELAY_USER configured, re-exec as that user so the
+# daemon never runs as root. Runtime directories are created and handed over first.
 drop_privileges() {
     as_root || return 0
     [ -n "$RELAY_USER" ] || return 0
     [ "$RELAY_USER" != "root" ] || return 0
     if ! id -u "$RELAY_USER" >/dev/null 2>&1; then
-        die "RELAY_USER=$RELAY_USER does not exist (create it with: useradd --system --no-create-home --shell /usr/sbin/nologin $RELAY_USER)"
+        hint "create it with: useradd --system --no-create-home --shell /usr/sbin/nologin $RELAY_USER"
+        die "RELAY_USER=$RELAY_USER does not exist"
     fi
     mkdir -p "${RELAY_PID_FILE%/*}" "${RELAY_LOG_FILE%/*}" 2>/dev/null
     chown -R "$RELAY_USER" "${RELAY_PID_FILE%/*}" "${RELAY_LOG_FILE%/*}" 2>/dev/null
@@ -228,11 +271,13 @@ drop_privileges() {
              RELAY_START_TIMEOUT RELAY_STOP_TIMEOUT RELAY_LOG_MAX_BYTES RELAY_LOG_LINES; do
         eval "if [ -n \"\$$v\" ]; then export $v; fi"
     done
+    cmd="exec $(shell_quote "$SCRIPT_PATH")"
+    for a in "$@"; do cmd="$cmd $(shell_quote "$a")"; done
     info "switching to user $RELAY_USER"
     if command -v runuser >/dev/null 2>&1; then
         exec runuser -u "$RELAY_USER" -- "$SCRIPT_PATH" "$@"
     fi
-    exec su -p -s /bin/sh -c 'exec "$0" "$@"' "$RELAY_USER" "$SCRIPT_PATH" "$@"
+    exec su -p -s /bin/sh -c "$cmd" "$RELAY_USER"
 }
 
 prepare_dirs() {
@@ -253,7 +298,7 @@ prepare_dirs() {
 
 rotate_log() {
     [ -f "$RELAY_LOG_FILE" ] || return 0
-    size="$(wc -c <"$RELAY_LOG_FILE" 2>/dev/null | tr -d ' ')"
+    size="$(wc -c <"$RELAY_LOG_FILE" 2>/dev/null | tr -d ' \n')"
     case "$size" in ''|*[!0-9]*) return 0 ;; esac
     [ "$size" -ge "$RELAY_LOG_MAX_BYTES" ] || return 0
     mv -f "$RELAY_LOG_FILE" "$RELAY_LOG_FILE.1"
@@ -268,27 +313,31 @@ cmd_start() {
         info "$PROG already running (pid $pid)"
         return 0
     fi
-    [ -x "$RELAY_BIN" ] || die "binary not found or not executable: $RELAY_BIN" \
-        && hint "upload the binary next to this script, run 'relay-server.sh install', or set RELAY_BIN"
+    require_binary
     prepare_dirs
     rotate_log
     rm -f "$RELAY_PID_FILE"
-    as_root && [ -z "$RELAY_USER" ] && warn "starting as root; set RELAY_USER in $RELAY_ENV_FILE to run unprivileged"
+    if as_root && [ -z "$RELAY_USER" ]; then
+        warn "starting as root; set RELAY_USER in $RELAY_ENV_FILE to run unprivileged"
+    fi
     info "starting $PROG ($RELAY_BIN, bind $(bind_address))"
-    ( cd / && if command -v nohup >/dev/null 2>&1; then
-          nohup "$RELAY_BIN" </dev/null >>"$RELAY_LOG_FILE" 2>&1 &
-      else
-          "$RELAY_BIN" </dev/null >>"$RELAY_LOG_FILE" 2>&1 &
-      fi
-      printf '%s' "$!" >"$RELAY_PID_FILE.tmp" ) || die "failed to launch $RELAY_BIN"
-    read -r pid <"$RELAY_PID_FILE.tmp" && mv -f "$RELAY_PID_FILE.tmp" "$RELAY_PID_FILE"
-    rm -f "$RELAY_PID_FILE.tmp"
-    wait_healthy "$pid" || {
+    launcher=""
+    command -v nohup >/dev/null 2>&1 && launcher="nohup"
+    # shellcheck disable=SC2086
+    ( cd / && exec $launcher "$RELAY_BIN" ) </dev/null >>"$RELAY_LOG_FILE" 2>&1 &
+    pid=$!
+    write_pidfile "$pid"
+    if ! wait_healthy "$pid"; then
         rm -f "$RELAY_PID_FILE"
-        die "$PROG exited during start-up; last log lines from $RELAY_LOG_FILE:" && hint "---"
+        if pid_alive "$pid"; then
+            warn "$PROG (pid $pid) is running but did not become healthy within ${RELAY_START_TIMEOUT}s"
+            hint "check $RELAY_LOG_FILE and $(health_url)"
+            exit 1
+        fi
+        printf 'error: %s exited during start-up; last log lines from %s:\n' "$PROG" "$RELAY_LOG_FILE" >&2
         tail -n 20 "$RELAY_LOG_FILE" >&2
         exit 1
-    }
+    fi
     info "$PROG started (pid $pid)"
     info "  health: $(health_url)"
     info "  log:    $RELAY_LOG_FILE"
@@ -302,8 +351,9 @@ wait_healthy() {
         pid_alive "$pid" || return 1
         check_http "$url"; rc=$?
         [ "$rc" -eq 0 ] && return 0
-        if [ "$rc" -eq 2 ]; then
-            [ "$waited" -ge 1 ] && { warn "health check skipped (install curl or wget for /health probing)"; return 0; }
+        if [ "$rc" -eq 2 ] && [ "$waited" -ge 1 ]; then
+            warn "health check skipped (install curl or wget to probe /health)"
+            return 0
         fi
         [ "$waited" -ge "$RELAY_START_TIMEOUT" ] && return 1
         sleep 1
@@ -319,7 +369,9 @@ cmd_stop() {
     fi
     for pid in $RELAY_PIDS; do
         info "stopping $PROG (pid $pid)"
-        kill -TERM "$pid" 2>/dev/null
+        if ! kill -TERM "$pid" 2>/dev/null; then
+            die "permission denied stopping pid $pid (run as root or the service user)"
+        fi
     done
     waited=0
     while :; do
@@ -328,6 +380,7 @@ cmd_stop() {
         [ -n "$alive" ] || break
         if [ "$waited" -ge "$RELAY_STOP_TIMEOUT" ]; then
             warn "still running after ${RELAY_STOP_TIMEOUT}s, sending SIGKILL to$alive"
+            # shellcheck disable=SC2086
             kill -KILL $alive 2>/dev/null
             sleep 1
             break
@@ -353,11 +406,12 @@ cmd_status() {
         info "  binary: $RELAY_BIN"
         return 3
     fi
+    count=0
+    for p in $RELAY_PIDS; do count=$((count + 1)); done
     pid="$(first_pid)"
-    up="$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ')"
-    user="$(ps -o user= -p "$pid" 2>/dev/null | tr -d ' ')"
-    info "$PROG is running (pid $pid${user:+, user $user}${up:+, up $up})"
-    [ "$#" -eq 0 ] && [ "$(printf '%s\n' $RELAY_PIDS | wc -l | tr -d ' ')" -gt 1 ] && warn "multiple instances running:$RELAY_PIDS"
+    set -- $(proc_details "$pid")
+    info "$PROG is running (pid $pid${1:+, user $1}${2:+, up $2})"
+    [ "$count" -le 1 ] || warn "multiple instances running:$RELAY_PIDS"
     info "  binary: $RELAY_BIN"
     info "  bind:   $(bind_address)"
     info "  log:    $RELAY_LOG_FILE"
@@ -391,7 +445,7 @@ cmd_logs() {
 
 # Foreground run (Docker, debugging). Inherits the environment loaded above.
 cmd_run() {
-    [ -x "$RELAY_BIN" ] || die "binary not found or not executable: $RELAY_BIN"
+    require_binary
     exec "$RELAY_BIN" "$@"
 }
 
@@ -402,11 +456,14 @@ cmd_install() {
     for arg in "$@"; do
         case "$arg" in
             --systemd) with_systemd=1 ;;
-            *) die "unknown install option: $arg" ;;
+            *) die "unknown install option: $arg (only --systemd is supported)" ;;
         esac
     done
-    [ -f "$RELAY_BIN" ] || die "binary not found: $RELAY_BIN (run this from the extracted release directory)"
-    [ -f "$SCRIPT_DIR/relay-server.env" ] && env_src="$SCRIPT_DIR/relay-server.env" || env_src=""
+    [ -f "$RELAY_BIN" ] || die "binary not found: $RELAY_BIN (run install from the extracted release directory)"
+    if [ -f "$SCRIPT_DIR/relay-server.env" ]; then env_src="$SCRIPT_DIR/relay-server.env"; else env_src=""; fi
+    dst_bin="$DEFAULT_BIN_DIR/remodex-relay"
+    dst_ctl="/usr/local/bin/remodex-relay-ctl"
+    dst_env="$RELAY_ENV_FILE"
 
     install_file() {   # mode src dst
         if command -v install >/dev/null 2>&1; then
@@ -416,47 +473,55 @@ cmd_install() {
         fi
     }
 
-    mkdir -p "$DEFAULT_BIN_DIR" /usr/local/bin /etc/remodex "$(dirname "$DEFAULT_LOG_FILE")"
-    info "installing binary -> $DEFAULT_BIN_DIR/remodex-relay"
-    install_file 0755 "$RELAY_BIN" "$DEFAULT_BIN_DIR/remodex-relay"
-    info "installing manager -> /usr/local/bin/remodex-relay-ctl"
-    install_file 0755 "$SCRIPT_PATH" /usr/local/bin/remodex-relay-ctl
-    if [ ! -f "$RELAY_ENV_FILE" ]; then
+    mkdir -p "$DEFAULT_BIN_DIR" /usr/local/bin "$(dirname -- "$dst_env")" "$(dirname -- "$DEFAULT_LOG_FILE")"
+    if [ "$RELAY_BIN" != "$dst_bin" ]; then
+        info "installing binary  -> $dst_bin"
+        install_file 0755 "$RELAY_BIN" "$dst_bin"
+    fi
+    if [ "$SCRIPT_PATH" != "$dst_ctl" ]; then
+        info "installing manager  -> $dst_ctl"
+        install_file 0755 "$SCRIPT_PATH" "$dst_ctl"
+    fi
+    if [ ! -f "$dst_env" ]; then
         if [ -n "$env_src" ]; then
-            info "installing config   -> $RELAY_ENV_FILE"
-            install_file 0644 "$env_src" "$RELAY_ENV_FILE"
+            info "installing config   -> $dst_env"
+            install_file 0644 "$env_src" "$dst_env"
         else
-            info "creating empty config -> $RELAY_ENV_FILE"
-            : >"$RELAY_ENV_FILE"
+            info "creating config     -> $dst_env"
+            : >"$dst_env"
         fi
     else
-        info "keeping existing config $RELAY_ENV_FILE"
+        info "keeping config      $dst_env"
     fi
 
     if [ "$with_systemd" -eq 1 ]; then
         [ -d /run/systemd/system ] || die "systemd is not running on this host"
         unit_src="$SCRIPT_DIR/relay-server.service"
         [ -f "$unit_src" ] || die "unit template not found: $unit_src"
-        unit="/etc/systemd/system/remodex-relay.service"
         if [ -n "$RELAY_USER" ]; then
-            id -u "$RELAY_USER" >/dev/null 2>&1 || useradd --system --no-create-home --shell /usr/sbin/nologin "$RELAY_USER"
-            sed -e "s|^User=.*|User=$RELAY_USER|" -e "s|^Group=.*|Group=$RELAY_USER|" "$unit_src" >"$unit"
+            if ! id -u "$RELAY_USER" >/dev/null 2>&1; then
+                info "creating user       $RELAY_USER"
+                useradd --system --no-create-home --shell /usr/sbin/nologin "$RELAY_USER"
+            fi
+            sed -e "s|^User=.*|User=$RELAY_USER|" -e "s|^Group=.*|Group=$RELAY_USER|" "$unit_src" >"/etc/systemd/system/remodex-relay.service"
         else
-            sed -e '/^User=/d' -e '/^Group=/d' "$unit_src" >"$unit"
+            sed -e '/^User=/d' -e '/^Group=/d' "$unit_src" >"/etc/systemd/system/remodex-relay.service"
             warn "RELAY_USER is empty; the systemd service will run as root"
         fi
-        chmod 0644 "$unit"
+        chmod 0644 /etc/systemd/system/remodex-relay.service
         systemctl daemon-reload
         systemctl enable remodex-relay
-        info "installed systemd unit $unit (enabled, not started)"
+        info "installed systemd unit /etc/systemd/system/remodex-relay.service (enabled, not started)"
     fi
 
     info ""
     info "installed. Next:"
     if [ "$with_systemd" -eq 1 ]; then
-        info "  edit $RELAY_ENV_FILE, then:  systemctl start remodex-relay && journalctl -u remodex-relay -f"
+        info "  1. edit $dst_env"
+        info "  2. systemctl start remodex-relay && journalctl -u remodex-relay -f"
     else
-        info "  edit $RELAY_ENV_FILE, then:  remodex-relay-ctl start && remodex-relay-ctl status"
+        info "  1. edit $dst_env"
+        info "  2. remodex-relay-ctl start && remodex-relay-ctl status"
     fi
 }
 
@@ -464,7 +529,7 @@ usage() {
     cat <<EOF
 $PROG service manager
 
-Usage: $(basename "$SCRIPT_PATH") <command> [options]
+Usage: $(basename -- "$SCRIPT_PATH") <command> [options]
 
 Commands:
   start            Start the relay in the background (waits for /health)
