@@ -63,6 +63,13 @@ import {
 } from "./src/ui/phone-commands";
 import { terminalViewLines } from "./src/ui/phone-terminal";
 import {
+  contextUsageBarWidth,
+  contextUsageDetail,
+  contextUsageLabel,
+  contextUsageTone,
+  type ContextUsage,
+} from "./src/ui/phone-context";
+import {
   APP_VERSION,
   HOW_IT_WORKS,
   diagnosticsReport,
@@ -411,6 +418,8 @@ function App() {
   let previouslyFollowed = new Set<string>();
   /** True while the Mac holds an older page of this task's turns. */
   const phoneHasOlder = signal(false);
+  // How full the open task's context is; the composer shows it as a thin bar.
+  const phoneContext = signal<ContextUsage | null>(null);
   const phoneSelected = signal<{
     id: string;
     title: string;
@@ -2013,6 +2022,14 @@ const phoneNewFolder = signal("");
       await loadPhoneModels(thread.id);
       // Skills and plugins are scoped to the task's own checkout.
       await loadPhoneMentions(modelThreadCwd(thread.id));
+      const cachedUsage = active.contextUsage(thread.id);
+      phoneContext.set(cachedUsage);
+      if (!cachedUsage) {
+        void active.refreshContextUsage(thread.id).then((usage) => {
+          // A late answer for another task must not paint this one.
+          if (usage && phoneSelected()?.id === thread.id) phoneContext.set(usage);
+        });
+      }
       phoneSelected.set({
         id: thread.id,
         title: thread.title?.trim() || thread.id,
@@ -3094,6 +3111,11 @@ const phoneNewFolder = signal("");
       // they have to find. The badge carries the count of unread finishes.
       active.onNotification((method, params) => {
         if (method === "remodex/terminal/output") refreshPhoneTerminal();
+        if (method === "thread/tokenUsage/updated") {
+          // Only the open task's bar is on screen; the cache holds the rest.
+          const updated = typeof params.threadId === "string" ? params.threadId.trim() : "";
+          if (updated && updated === phoneSelected()?.id) phoneContext.set(active.contextUsage(updated));
+        }
         if (method !== "turn/completed" && method !== "turn/failed") return;
         outcomeHaptic(method);
         const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
@@ -4043,6 +4065,37 @@ const phoneNewFolder = signal("");
             ? card(selected.title, "Live task on your Mac — send, steer, or stop it from here.", (
                 <View class="gap-2">
                   <DetailList rows={selected.settings.map((row) => ({ ...row, mono: false, tone: "neutral" as const }))} />
+                  {phoneContext() || selected ? (
+                    <View class="gap-1">
+                      <View class="flex-row items-center justify-between">
+                        <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Context</Text>
+                        <Text
+                          class={
+                            contextUsageTone(phoneContext()) === "blocked"
+                              ? "text-[11px] font-medium text-rose-600"
+                              : contextUsageTone(phoneContext()) === "warn"
+                                ? "text-[11px] font-medium text-amber-600"
+                                : "text-[11px] font-medium text-foreground"
+                          }
+                        >
+                          {contextUsageLabel(phoneContext())}
+                        </Text>
+                      </View>
+                      <View class="h-1 w-full overflow-hidden rounded-full bg-muted">
+                        <View
+                          class={
+                            contextUsageTone(phoneContext()) === "blocked"
+                              ? "h-1 rounded-full bg-rose-500"
+                              : contextUsageTone(phoneContext()) === "warn"
+                                ? "h-1 rounded-full bg-amber-500"
+                                : "h-1 rounded-full bg-primary"
+                          }
+                          style={{ width: contextUsageBarWidth(phoneContext()) }}
+                        />
+                      </View>
+                      <Text class="text-[10px] text-muted-foreground">{contextUsageDetail(phoneContext())}</Text>
+                    </View>
+                  ) : null}
                   {selected.plan.length ? (
                     <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
                       <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Plan</Text>

@@ -30,6 +30,8 @@ import {
 } from "./thread-paging";
 import type { FolderListing, QuickFolder } from "./phone-projects";
 import { createdFolderPath, folderListing, quickFolders } from "./phone-projects";
+import { contextUsageFromNotification, contextUsageFromReply, mergeContextUsage } from "./phone-context";
+import type { ContextUsage } from "./phone-context";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
 import { bridgeInfoFrom, type PhoneBridgeInfo } from "./phone-bridge";
@@ -311,6 +313,13 @@ export interface PhoneUiController {
   togglePinnedThread(threadId: string): Promise<boolean>;
   /** `thread/compact/start`: the app-server compacts this task's context. */
   compactThread(threadId: string): Promise<void>;
+  /**
+   * The last known context usage for a task, from `thread/tokenUsage/updated`.
+   * The original app rings the composer with it instead of waiting for a read.
+   */
+  contextUsage(threadId: string): ContextUsage | null;
+  /** `thread/contextWindow/read`, cached so a redraw does not ask again. */
+  refreshContextUsage(threadId: string): Promise<ContextUsage | null>;
   /**
    * Follows a task so the bridge pushes bounded activity frames for it, and the
    * rows can say "running / needs approval" without re-reading a timeline.
@@ -669,6 +678,9 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   // Activity frames are per-follow and bounded, so a long task list stays cheap.
   const activityMirror = createActivityMirror();
   const followedThreads = new Set<string>();
+  // Context usage arrives as a notification, so it lives beside the session
+  // rather than in a component that may not be mounted yet.
+  const contextUsageByThread = new Map<string, ContextUsage>();
   // Retry tokens live only as long as this session does; a reconnect invalidates
   // every one of them, which is why they are never persisted.
   const guardianTokens = new GuardianRetryTokens();
@@ -942,6 +954,15 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       queued.delete(threadId);
     } else if (threadId && method === "thread/unarchived") {
       hiddenThreadIds.delete(threadId);
+    }
+    if (method === "thread/tokenUsage/updated") {
+      const update = contextUsageFromNotification(params);
+      if (update) {
+        contextUsageByThread.set(
+          update.threadId,
+          mergeContextUsage(contextUsageByThread.get(update.threadId), update.usage) ?? update.usage,
+        );
+      }
     }
     if (method === TERMINAL_OUTPUT_METHOD && typeof params.data === "string") {
       // Output can outrun the reply to terminal/start, so any chunk proves it.
@@ -1960,6 +1981,23 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       // The app-server answers once the compaction turn is queued; the running
       // state arrives as `turn/started` like any other turn.
       await current.rpc.request("thread/compact/start", { threadId } as unknown as JsonValue);
+    },
+    contextUsage: (threadId: string) => contextUsageByThread.get(String(threadId ?? "").trim()) ?? null,
+    refreshContextUsage: async (threadId: string) => {
+      const target = String(threadId ?? "").trim();
+      if (!target) return null;
+      const current = requireSession("Reading context usage");
+      try {
+        const reply = await current.rpc.request("thread/contextWindow/read", { threadId: target } as unknown as JsonValue);
+        const usage = contextUsageFromReply(reply);
+        if (!usage) return contextUsageByThread.get(target) ?? null;
+        const merged = mergeContextUsage(contextUsageByThread.get(target), usage) ?? usage;
+        contextUsageByThread.set(target, merged);
+        return merged;
+      } catch {
+        // An older runtime may not answer this method; the cached frame still stands.
+        return contextUsageByThread.get(target) ?? null;
+      }
     },
     followActivity: async (threadId: string) => {
       const target = String(threadId ?? "").trim();

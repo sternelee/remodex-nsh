@@ -1243,6 +1243,65 @@ test("plan mode support is probed once and cached", async () => {
   bridge.stop();
 });
 
+test("context usage from the runtime is remembered per task", async () => {
+  const { bridge, codex, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+  expect(controller.contextUsage("thread_ctx")).toBe(null);
+
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "thread/tokenUsage/updated",
+    params: { threadId: "thread_ctx", usage: { tokensUsed: 50_000, contextWindow: 200_000 } },
+  });
+  await waitFor(() => controller.contextUsage("thread_ctx") !== null);
+  expect(controller.contextUsage("thread_ctx")).toEqual({ used: 50_000, limit: 200_000, percent: 25 });
+
+  // A later frame that only carries the count keeps the window it already knew.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "thread/tokenUsage/updated",
+    params: { threadId: "thread_ctx", usage: { tokens_used: 170_000 } },
+  });
+  await waitFor(() => controller.contextUsage("thread_ctx")?.used === 170_000);
+  expect(controller.contextUsage("thread_ctx")).toEqual({ used: 170_000, limit: 200_000, percent: 85 });
+
+  // Another task's frame must not paint this one.
+  codex.deliver({
+    jsonrpc: "2.0",
+    method: "thread/tokenUsage/updated",
+    params: { threadId: "thread_other", usage: { tokensUsed: 5, contextWindow: 10 } },
+  });
+  await waitFor(() => controller.contextUsage("thread_other") !== null);
+  expect(controller.contextUsage("thread_ctx")?.used).toBe(170_000);
+  controller.stop();
+  bridge.stop();
+});
+
+test("reading context usage asks the runtime and keeps the cache when it cannot answer", async () => {
+  const { bridge, codex, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  const reading = controller.refreshContextUsage("thread_read");
+  await waitFor(() => codex.sent.length > 0 && codex.lastRequest().method === "thread/contextWindow/read");
+  const request = codex.lastRequest();
+  expect(request.params).toEqual({ threadId: "thread_read" });
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: { tokensUsed: 30_000, tokenLimit: 120_000 },
+  });
+  expect(await reading).toEqual({ used: 30_000, limit: 120_000, percent: 25 });
+
+  // An older runtime answers with an error; the number already known stands.
+  const failing = controller.refreshContextUsage("thread_read");
+  await waitFor(() => codex.sent.length > 1);
+  const second = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: second.id, error: { code: -32601, message: "Unknown method" } });
+  expect(await failing).toEqual({ used: 30_000, limit: 120_000, percent: 25 });
+  controller.stop();
+  bridge.stop();
+});
+
 test("compacting a task asks the app-server for a compaction turn", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

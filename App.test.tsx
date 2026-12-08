@@ -194,6 +194,20 @@ test("a Mac can be renamed on the phone without renaming the Mac", async () => {
   await app.waitUntil(() => app.texts().some((text) => text === "Studio Mac (preview)"));
 });
 
+test("an open task shows how full its context window is", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "21% of 200k"));
+  // The bar carries a number as well as a width, so the reader gets both.
+  expect(app.texts()).toContain("41.8k of 200k tokens");
+  // The label is styled uppercase, and the rendered text is what a reader sees.
+  expect(app.texts()).toContain("CONTEXT");
+});
+
 test("phone tasks screen lists the preview tasks and its prompt box", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

@@ -14,6 +14,7 @@ import type { TrustedMacRecord } from "../client/profile";
 import type { PhoneAppearance } from "./phone-appearance";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import type { FolderListing } from "./phone-projects";
+import type { ContextUsage } from "./phone-context";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
 import { readPairingCode } from "./phone-scan";
 import type { PhoneGoalUpdate } from "./phone-goal";
@@ -110,6 +111,9 @@ function previewListing(path: string | null): FolderListing | null {
       .map((name) => ({ name, path: `${requested}/${name}` })),
   };
 }
+
+/** A plausible half-full window, so the preview shows the bar at rest. */
+const previewContextUsage: ContextUsage = { used: 41_800, limit: 200_000, percent: 21 };
 
 export function previewPhoneController(): PhoneUiController {
   let linked = false;
@@ -395,6 +399,9 @@ export function previewPhoneController(): PhoneUiController {
     pinnedThreadIds: () => ["preview-thread-1"],
     togglePinnedThread: async () => true,
     compactThread: async () => undefined,
+    // Enough of a window to show what the ring looks like without a Mac.
+    contextUsage: () => previewContextUsage,
+    refreshContextUsage: async () => previewContextUsage,
     followActivity: async () => undefined,
     unfollowActivity: async () => undefined,
     activity: () => null,
