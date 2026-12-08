@@ -16,9 +16,10 @@ import {
   platform,
   signal,
 } from "nsh";
-import { Button, DiffView, Editor, Select, TextView, Toggle } from "nsh/base";
+import { Button, DiffView, Editor, Input, Select, TextView, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
+import { trustedMacName } from "./src/client/profile";
 import { isJsonObject, type JsonValue } from "./src/core/json";
 import {
   alertToClose,
@@ -422,6 +423,8 @@ function App() {
   const phonePinned = signal<string[]>([]);
   /** Every Mac this phone trusts, so the phone can drive more than one machine. */
   const phoneMacs = signal<TrustedMacRecord[]>([]);
+  /** Per-Mac nickname drafts, keyed by device id; empty means "use its own name". */
+  const phoneMacNicknames = signal<Record<string, string>>({});
   /** The last diagnostics blob copied, shown so a user can read it before pasting. */
   const phoneDiagnostics = signal("");
   const phoneActiveMac = signal<string | null>(null);
@@ -1012,6 +1015,27 @@ const phoneNewCwd = signal("");
       refreshPhone();
       await refreshPhoneThreads(true);
       await refreshPhoneAccount();
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /**
+   * Renames a Mac on this phone. The nickname is only stored here: the Mac keeps
+   * announcing its own name, and clearing the field puts that name back.
+   */
+  async function renamePhoneMac(macDeviceId: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    const draft = (phoneMacNicknames()[macDeviceId] ?? "").trim();
+    busy.set(true);
+    try {
+      await active.renameMac(macDeviceId, draft);
+      phoneNotice.set(draft ? `Renamed that Mac to ${draft} on this phone.` : "That Mac uses its own name again.");
+      phoneMacNicknames.set({ ...phoneMacNicknames(), [macDeviceId]: "" });
+      refreshPhone();
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -4690,13 +4714,34 @@ const phoneNewCwd = signal("");
             {phoneMacs().map((mac) => (
               <View class="gap-1 rounded-(--radius) border border-border bg-card p-3">
                 <View class="flex-row items-center justify-between gap-2">
-                  <Text class="flex-1 text-sm text-card-foreground">{mac.displayName}</Text>
+                  <Text class="flex-1 text-sm text-card-foreground">{trustedMacName(mac)}</Text>
                   {phoneActiveMac() === mac.macDeviceId ? (
                     <Text class="text-[10px] uppercase tracking-wide text-primary">Active</Text>
                   ) : null}
                 </View>
                 <Text class="font-mono text-[11px] text-muted-foreground">{mac.relayUrl}</Text>
-                <View class="flex-row gap-2">
+                {mac.nickname ? (
+                  <Text class="text-[11px] text-muted-foreground">{`Calls itself ${mac.displayName}`}</Text>
+                ) : null}
+                <Input
+                  value={phoneMacNicknames()[mac.macDeviceId] ?? mac.nickname ?? ""}
+                  placeholder="Nickname on this phone"
+                  returnKeyType="done"
+                  onChange={(event: { value: string }) =>
+                    phoneMacNicknames.set({ ...phoneMacNicknames(), [mac.macDeviceId]: event.value })
+                  }
+                />
+                <View class="flex-row flex-wrap gap-2">
+                  <ActionButton
+                    label="Save nickname"
+                    onPress={() => void renamePhoneMac(mac.macDeviceId)}
+                    disabled={busy()}
+                  />
+                  <ActionButton
+                    label="Use its own name"
+                    onPress={() => void phone()?.renameMac(mac.macDeviceId, null)}
+                    disabled={busy() || !mac.nickname}
+                  />
                   <ActionButton
                     label="Switch"
                     onPress={() => void switchPhoneMac(mac.macDeviceId)}

@@ -10,6 +10,7 @@ import {
 } from "../bridge/desktop";
 import { createNativeHttpPost } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
+import type { TrustedMacRecord } from "../client/profile";
 import type { PhoneAppearance } from "./phone-appearance";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
@@ -120,6 +121,14 @@ export function previewPhoneController(): PhoneUiController {
       runtimeSettings: null,
     },
   ];
+  const previewMacs: TrustedMacRecord[] = [
+    {
+      macDeviceId: "preview-mac",
+      relayUrl: "wss://relay.remodex.dev",
+      displayName: "Studio Mac (preview)",
+    },
+  ];
+
   return {
     snapshot: () => snapshot,
     refresh: () => undefined,
@@ -162,15 +171,19 @@ export function previewPhoneController(): PhoneUiController {
     setAlertsEnabled: async (enabled: boolean) => enabled,
     composerDefaults: () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),
     setComposerDefaults: async () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),
-    trustedMacs: () => [
-      {
-        macDeviceId: "preview-mac",
-        relayUrl: "wss://relay.remodex.dev",
-        displayName: "Studio Mac (preview)",
-      },
-    ],
+    // A copy each call, so the app re-renders when a nickname changes in place.
+    trustedMacs: () => previewMacs.map((mac) => ({ ...mac })),
     activeMacId: () => "preview-mac",
     forgetMac: async () => undefined,
+    // The preview keeps the nickname in memory, so the card behaves like the live one.
+    renameMac: async (macDeviceId: string, nickname: string | null) => {
+      const trimmed = (nickname ?? "").trim();
+      for (const mac of previewMacs) {
+        if (mac.macDeviceId !== macDeviceId) continue;
+        if (trimmed) mac.nickname = trimmed;
+        else delete mac.nickname;
+      }
+    },
     switchToMac: async () => ({ ok: false, message: "The preview host has no relay connection." }),
     listThreads: async () => sample,
     listArchivedThreads: async () => [],

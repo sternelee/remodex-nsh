@@ -8,6 +8,8 @@ import { createPhoneSession, type PhoneConnectionState, type PhoneSession } from
 import {
   activeTrustedMac,
   createMemoryProfileStore,
+  renameTrustedMac,
+  trustedMacName,
   trustedMacsOf,
   type PhoneProfile,
   type PhoneProfileStore,
@@ -239,6 +241,11 @@ export interface PhoneUiController {
   activeMacId(): string | null;
   /** Forgets one Mac; the active one is disconnected on the way out. */
   forgetMac(macDeviceId: string): Promise<void>;
+  /**
+   * Renames a Mac on this phone only: the nickname is stored beside the record
+   * and never sent to the Mac. An empty name falls back to the Mac's own.
+   */
+  renameMac(macDeviceId: string, nickname: string | null): Promise<void>;
   /** Points the phone at another trusted Mac and connects to it. */
   switchToMac(macDeviceId: string): Promise<PhoneConnectResult>;
   listThreads(): Promise<ThreadSummary[]>;
@@ -1063,7 +1070,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     snapshot = session
       ? {
           state: session.state(),
-          displayName: session.displayName(),
+          displayName: session.displayName() ?? (profile.trustedMac ? trustedMacName(profile.trustedMac) : null),
           relayUrl: session.relayUrl(),
           sessionId: session.sessionId(),
           lastError: session.lastError(),
@@ -1072,7 +1079,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         }
       : {
           ...emptySnapshot(),
-          displayName: profile.trustedMac?.displayName ?? null,
+          // The nickname the user set on this phone wins over the Mac's own name.
+          displayName: profile.trustedMac ? trustedMacName(profile.trustedMac) : null,
           lastError: snapshot.lastError,
           scanNotice: snapshot.scanNotice,
         };
@@ -1105,10 +1113,13 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       pendingLogin = null;
       pendingCallback = null;
     }
+    // A nickname the user set on this phone survives re-pairing the same Mac.
+    const known = trustedMacsOf(profile).find((entry) => entry.macDeviceId === pairing.macDeviceId);
     const record: TrustedMacRecord = {
       macDeviceId: pairing.macDeviceId,
       relayUrl: pairing.relay,
       displayName: pairing.displayName ?? "Mac",
+      ...(known?.nickname ? { nickname: known.nickname } : {}),
     };
     // Pairing again with a known Mac updates its row instead of duplicating it.
     const others = trustedMacsOf(profile).filter(
@@ -1142,6 +1153,23 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       trustedMac: next,
       activeMacId: next?.macDeviceId,
       ...(wasActive ? { pendingLogin: undefined, pendingLoginCallback: undefined } : {}),
+    };
+    await store.save(profile).catch(() => undefined);
+    publish();
+  }
+
+  /** Renames a trusted Mac; an empty name clears the nickname. */
+  async function renameMac(macDeviceId: string, nickname: string | null): Promise<void> {
+    const macs = trustedMacsOf(profile);
+    if (!macs.some((entry) => entry.macDeviceId === macDeviceId)) return;
+    const renamed = renameTrustedMac(macs, macDeviceId, nickname);
+    const activeId = profile.activeMacId ?? profile.trustedMac?.macDeviceId;
+    const nextActive = renamed.find((entry) => entry.macDeviceId === activeId) ?? renamed[0];
+    profile = {
+      ...profile,
+      trustedMacs: renamed,
+      trustedMac: nextActive,
+      activeMacId: nextActive?.macDeviceId,
     };
     await store.save(profile).catch(() => undefined);
     publish();
@@ -1510,6 +1538,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     trustedMacs: () => trustedMacsOf(profile),
     activeMacId: () => activeTrustedMac(profile)?.macDeviceId ?? null,
     forgetMac,
+    renameMac,
     switchToMac,
     skills: async (cwds = [], forceReload = false) => {
       const current = requireSession("Loading skills");

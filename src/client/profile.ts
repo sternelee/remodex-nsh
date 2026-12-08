@@ -10,6 +10,11 @@ export interface TrustedMacRecord {
   macDeviceId: string;
   relayUrl: string;
   displayName: string;
+  /**
+   * What the user calls this Mac on this phone. The original app kept the same
+   * nickname on the iPhone only, and so does this one: the Mac never hears it.
+   */
+  nickname?: string;
 }
 
 /**
@@ -92,19 +97,32 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
   const profile: PhoneProfile = { phoneDeviceId: record.phoneDeviceId.trim(), stored: record.stored };
   const trusted = record.trustedMac;
   if (trusted && typeof trusted === "object" && !Array.isArray(trusted)) {
-    const mac = trusted as { macDeviceId?: unknown; relayUrl?: unknown; displayName?: unknown };
+    const mac = trusted as {
+      macDeviceId?: unknown;
+      relayUrl?: unknown;
+      displayName?: unknown;
+      nickname?: unknown;
+    };
     if (typeof mac.macDeviceId === "string" && typeof mac.relayUrl === "string") {
       profile.trustedMac = {
         macDeviceId: mac.macDeviceId,
         relayUrl: mac.relayUrl,
         displayName: typeof mac.displayName === "string" ? mac.displayName : "Mac",
+        ...(typeof mac.nickname === "string" && mac.nickname.trim()
+          ? { nickname: mac.nickname.trim() }
+          : {}),
       };
     }
   }
   const macs: TrustedMacRecord[] = [];
   const pushMac = (entry: unknown): void => {
     if (!entry || typeof entry !== "object" || Array.isArray(entry)) return;
-    const mac = entry as { macDeviceId?: unknown; relayUrl?: unknown; displayName?: unknown };
+    const mac = entry as {
+      macDeviceId?: unknown;
+      relayUrl?: unknown;
+      displayName?: unknown;
+      nickname?: unknown;
+    };
     if (typeof mac.macDeviceId !== "string" || !mac.macDeviceId.trim()) return;
     if (typeof mac.relayUrl !== "string" || !mac.relayUrl.trim()) return;
     if (macs.some((existing) => existing.macDeviceId === mac.macDeviceId)) return;
@@ -112,6 +130,9 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
       macDeviceId: mac.macDeviceId,
       relayUrl: mac.relayUrl,
       displayName: typeof mac.displayName === "string" && mac.displayName.trim() ? mac.displayName : "Mac",
+      ...(typeof mac.nickname === "string" && mac.nickname.trim()
+        ? { nickname: mac.nickname.trim() }
+        : {}),
     });
   };
   if (Array.isArray(record.trustedMacs)) {
@@ -247,6 +268,33 @@ export function activeTrustedMac(profile: PhoneProfile): TrustedMacRecord | unde
     if (match) return match;
   }
   return profile.trustedMac ?? list[0];
+}
+
+/**
+ * The name to show for a Mac: the nickname when one is set, else what the Mac
+ * calls itself. Falls back to "Mac" because a record can outlive a rename.
+ */
+export function trustedMacName(mac: TrustedMacRecord | undefined | null): string {
+  if (!mac) return "Mac";
+  const nickname = mac.nickname?.trim();
+  if (nickname) return nickname;
+  return mac.displayName?.trim() || "Mac";
+}
+
+/** Returns a new list with `macDeviceId` renamed; an empty name clears it. */
+export function renameTrustedMac(
+  macs: TrustedMacRecord[],
+  macDeviceId: string,
+  nickname: string | null,
+): TrustedMacRecord[] {
+  const trimmed = (nickname ?? "").trim();
+  return macs.map((mac) =>
+    mac.macDeviceId === macDeviceId
+      ? trimmed
+        ? { ...mac, nickname: trimmed }
+        : { macDeviceId: mac.macDeviceId, relayUrl: mac.relayUrl, displayName: mac.displayName }
+      : mac,
+  );
 }
 
 /** Text-backed store, used by the desktop wiring and by tests. */

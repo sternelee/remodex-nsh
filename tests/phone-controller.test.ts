@@ -7,7 +7,7 @@ import { createBridgeSession } from "../src/bridge/session";
 import type { BridgeHandler } from "../src/bridge/router";
 import { createMemoryRelay } from "../src/client/memory-relay";
 import { createTerminalHandler, createTerminalOperations } from "../src/bridge/terminal";
-import { createMemoryProfileStore } from "../src/client/profile";
+import { createMemoryProfileStore, trustedMacName } from "../src/client/profile";
 import type { JsonValue } from "../src/core/json";
 import { revertSummary } from "../src/ui/phone-revert";
 import { createPhoneController, createPhoneProfile } from "../src/ui/phone-controller";
@@ -153,6 +153,12 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   expect(controller.trustedMacs().map((mac) => mac.displayName)).toEqual(["Second Mac"]);
   expect(controller.snapshot().state).toBe("idle");
 
+  // A nickname is this phone's own label; the Mac keeps announcing its real name.
+  await controller.renameMac("dev_session_second", "Work laptop");
+  expect(trustedMacName(controller.trustedMacs()[0])).toBe("Work laptop");
+  expect(controller.trustedMacs()[0].displayName).toBe("Second Mac");
+  expect(controller.snapshot().displayName).toBe("Work laptop");
+
   // The surviving list is what a restarted phone reads back.
   const restarted = createPhoneController({
     store,
@@ -163,7 +169,12 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   await restarted.ready();
   restarted.refresh();
   expect(restarted.trustedMacs().map((mac) => mac.displayName)).toEqual(["Second Mac"]);
+  expect(trustedMacName(restarted.trustedMacs()[0])).toBe("Work laptop");
   expect(restarted.activeMacId()).toBe("dev_session_second");
+
+  // Clearing the nickname puts the Mac's own name back.
+  await restarted.renameMac("dev_session_second", null);
+  expect(trustedMacName(restarted.trustedMacs()[0])).toBe("Second Mac");
   restarted.stop();
   controller.stop();
   first.stop();

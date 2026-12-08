@@ -148,6 +148,24 @@ test("the pair screen lists the trusted Macs and offers switch and forget", asyn
   expect(texts).toContain("wss://relay.remodex.dev");
 });
 
+test("a Mac can be renamed on the phone without renaming the Mac", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.waitUntil(() => app.texts().some((text) => text === "My Macs"));
+  await app.type("Nickname on this phone", "Work laptop");
+  await app.press("Save nickname");
+  await app.waitUntil(() => app.texts().some((text) => text === "Work laptop"));
+
+  const texts = app.texts();
+  expect(texts).toContain("Work laptop");
+  // What the Mac calls itself is still shown, and clearing the nickname brings it back.
+  expect(texts).toContain("Calls itself Studio Mac (preview)");
+  await app.press("Use its own name");
+  await app.waitUntil(() => app.texts().some((text) => text === "Studio Mac (preview)"));
+});
+
 test("phone tasks screen lists the preview tasks and its prompt box", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
