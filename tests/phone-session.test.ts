@@ -120,6 +120,25 @@ test("phone completes the QR handshake and reaches the encrypted state", async (
   rig.phone.stop();
 });
 
+test("resumeNow reconnects a phone whose socket died in the background", async () => {
+  const rig = await pair();
+  expect(rig.phone.state()).toBe("encrypted");
+  // The socket goes away without the app noticing: this is what a suspend looks
+  // like, and why the phone cannot wait for the backoff timer to save it.
+  rig.relay.closePhone(1006, "gone");
+  await Promise.resolve();
+  expect(await rig.phone.resumeNow()).toBe(true);
+  expect(rig.phone.state()).toBe("encrypted");
+  expect(rig.relay.phoneOnline()).toBe(true);
+  // A live session is left alone, so a resume storm sends nothing.
+  const framesBefore = rig.relay.toPhone.length;
+  expect(await rig.phone.resumeNow()).toBe(true);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  expect(rig.relay.toPhone.length).toBe(framesBefore);
+  rig.bridge.stop();
+  rig.phone.stop();
+});
+
 test("initialize is forwarded by a cold bridge and remembered once warm", async () => {
   const rig = await pair();
   const first = rig.phone.initialize();

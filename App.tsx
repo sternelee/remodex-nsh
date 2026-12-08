@@ -9,6 +9,7 @@ import {
   UrlScheme,
   View,
   effect,
+  lifecycle,
   mount,
   openUrl,
   platform,
@@ -2599,6 +2600,16 @@ function App() {
     };
   });
 
+  // A suspended phone wakes with a socket that may already be gone; waiting for
+  // the backoff timer would leave the user looking at a dead screen. The
+  // original app reconnects on foreground, and so does this one.
+  effect(() => {
+    if (role() !== "phone") return;
+    if (lifecycle() !== "active") return;
+    const active = phone();
+    if (!active) return;
+    void active.resumeAfterBackground().catch(() => undefined);
+  });
   effect(() => {
     let cancelled = false;
     void (async () => {

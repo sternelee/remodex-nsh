@@ -170,6 +170,21 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   second.stop();
 });
 
+test("coming back to the front rebuilds a link that died while suspended", async () => {
+  const { relay, bridge, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+  expect(controller.snapshot().state).toBe("encrypted");
+  // A live session is left alone, so a foreground event costs nothing.
+  expect(await controller.resumeAfterBackground()).toBe(false);
+
+  relay.closePhone(1006, "suspended");
+  await Promise.resolve();
+  expect(await controller.resumeAfterBackground()).toBe(true);
+  expect(controller.snapshot().state).toBe("encrypted");
+  controller.stop();
+  bridge.stop();
+});
+
 test("a reconnected phone re-reads the tasks it has open", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

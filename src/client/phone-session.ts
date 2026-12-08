@@ -99,6 +99,13 @@ export interface PhoneSession {
   rejectRequest(id: string, message: string): Promise<void>;
   onStateChange(handler: (state: PhoneConnectionState) => void): void;
   start(): void;
+  /**
+   * Reconnects now, without waiting for the backoff timer, and reports whether
+   * the phone is encrypted afterwards. A live session is left alone: callers use
+   * this when the app returns to the front, where the socket may have died
+   * while the process was suspended and no event arrived to say so.
+   */
+  resumeNow(): Promise<boolean>;
   /** Resolves once the handshake finished or failed; the production UI ignores it. */
   ready(): Promise<void>;
   stop(): void;
@@ -377,6 +384,18 @@ export function createPhoneSession(options: PhoneSessionOptions): PhoneSession {
 
   return {
     rpc,
+    resumeNow: async () => {
+      if (stopped) return false;
+      if (state === "encrypted" && channel) return true;
+      // A pending backoff timer would race this attempt, so it is cancelled.
+      if (timer !== null) {
+        cancel(timer);
+        timer = null;
+      }
+      reconnectAttempt = 0;
+      await reconnect();
+      return state === "encrypted";
+    },
     state: () => state,
     channel: () => channel,
     macIdentityPublicKey: () => macPublicKey,

@@ -137,6 +137,7 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     ready: async () => undefined,
+    resumeAfterBackground: async () => false,
     recoverOpenThreads: async () => [],
     bridgeInfo: async () => ({
       bridgeVersion: null,

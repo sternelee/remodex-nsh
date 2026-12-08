@@ -57,7 +57,8 @@ warn() { printf 'warning: %s\n' "$*" >&2; }
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 hint() { printf '       %s\n' "$*" >&2; }
 as_root() { [ "$(id -u)" = "0" ]; }
-is_set() { eval "test -n \"\${$1+1}\""; }
+# "configured" = set to a non-empty value (empty and unset are both "use the default").
+is_set() { eval "test -n \"\${$1+1}\" && test -n \"\$$1\""; }
 
 require_binary() {
     [ -x "$RELAY_BIN" ] && return 0
@@ -110,6 +111,8 @@ resolve_defaults() {
     [ -n "$RELAY_STOP_TIMEOUT" ] || RELAY_STOP_TIMEOUT=20
     [ -n "$RELAY_LOG_MAX_BYTES" ] || RELAY_LOG_MAX_BYTES=$((50 * 1024 * 1024))
     [ -n "$RELAY_LOG_LINES" ] || RELAY_LOG_LINES=100
+    BIN_NAME="${RELAY_BIN##*/}"
+    BIN_NAME15="$(printf '%.15s' "$BIN_NAME")"   # /proc/<pid>/comm is truncated to 15 chars
 }
 
 bind_address() { printf '%s' "${REMODEX_RELAY_BIND:-0.0.0.0:8787}"; }
@@ -155,11 +158,10 @@ proc_name() {
 
 # Guard against killing an unrelated process that reused a stale pid.
 pid_is_relay() {
-    name="${RELAY_BIN##*/}"
     found="$(proc_name "$1")"
     [ -n "$found" ] || return 1
     found="${found##*/}"
-    [ "$found" = "$name" ] || [ "$found" = "${name:0:15}" ]
+    [ "$found" = "$BIN_NAME" ] || [ "$found" = "$BIN_NAME15" ]
 }
 
 pid_alive() {
@@ -215,19 +217,18 @@ write_pidfile() {
 # Every live instance of the binary, space separated. Scans /proc so it also
 # finds a relay that was started by hand or whose pid file was deleted.
 find_relay_pids() {
-    name="${RELAY_BIN##*/}"
     found=""
     if [ -d /proc ]; then
         for d in /proc/[0-9]*; do
             p="${d#/proc/}"
             [ "$p" = "$$" ] && continue
             IFS= read -r n <"$d/comm" 2>/dev/null || continue
-            if [ "$n" = "$name" ] || [ "$n" = "${name:0:15}" ]; then
+            if [ "$n" = "$BIN_NAME" ] || [ "$n" = "$BIN_NAME15" ]; then
                 found="$found $p"
             fi
         done
     elif command -v pgrep >/dev/null 2>&1; then
-        found=" $(pgrep -x "$name" 2>/dev/null | tr '\n' ' ')"
+        found=" $(pgrep -x "$BIN_NAME" 2>/dev/null | tr '\n' ' ')"
     fi
     printf '%s' "$found"
 }
@@ -247,6 +248,7 @@ relay_pids() {
     for p in $(find_relay_pids); do
         [ "$p" = "$RELAY_PIDS" ] || RELAY_PIDS="$RELAY_PIDS $p"
     done
+    RELAY_PIDS="${RELAY_PIDS# }"
     [ -n "$RELAY_PIDS" ]
 }
 

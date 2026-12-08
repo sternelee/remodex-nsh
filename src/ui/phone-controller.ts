@@ -313,12 +313,24 @@ export interface PhoneUiController {
   pets(includeData?: boolean): Promise<PetCatalogEntry[]>;
   openThreadModel(threadId: string): ThreadModel | null;
   /**
+   * Called when the app returns to the front. A suspended socket can be dead
+   * without any close event, so this reconnects now instead of waiting for the
+   * backoff, then catches up on the tasks this phone has open. Returns whether
+   * the phone ended up encrypted.
+   */
+  resumeAfterBackground(): Promise<boolean>;
+  /**
    * Re-reads every task this phone has open. Notifications that arrived while the
    * link was down are gone, so a reconnected phone cannot trust its cached rows —
    * least of all whether a turn is still running and Stop should be showing.
    * Returns the ids it could not refresh.
    */
   recoverOpenThreads(): Promise<string[]>;
+  /**
+   * Called when the app comes back to the front. The socket can die while the
+   * process is suspended without an event, so a link that is not encrypted is
+   * rebuilt now instead of waiting for the backoff timer. True when it had to be.
+   */
   sendPrompt(threadId: string, text: string): Promise<string | null>;
   /** Sends a prompt with local image attachments (base64) as `turn/start` input parts. */
   sendPromptWithImages(
@@ -647,6 +659,17 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     const stored = threadRuntimeSettings(value);
     if (stored) applyRuntimeSettings(threadId, stored);
     return model;
+  }
+
+  async function resumeAfterBackground(): Promise<boolean> {
+    if (!session) return false;
+    // A live link is left alone: reconnecting on every foreground would churn
+    // the session for nothing.
+    if (session.state() === "encrypted") return false;
+    const reconnected = await session.resumeNow();
+    if (reconnected) await recoverOpenThreads().catch(() => undefined);
+    publish();
+    return reconnected;
   }
 
   async function recoverOpenThreads(): Promise<string[]> {
@@ -1943,6 +1966,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     },
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
+    resumeAfterBackground,
     recoverOpenThreads,
     turnOptions: (threadId) => turnOptionsFor(threadId),
     bridgeInfo,
