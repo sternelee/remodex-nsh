@@ -37,6 +37,13 @@ import {
 import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
 import { planApprovalPrompt, type ProposedPlan } from "./src/ui/phone-proposed-plan";
 import { sessionDiffLabel, sessionDiffTotals } from "./src/ui/phone-session-diff";
+import {
+  branchCreateParams,
+  branchPickerFrom,
+  branchPickerRows,
+  branchSwitchParams,
+  type BranchPickerRow,
+} from "./src/ui/phone-branches";
 import { findingLabel, type CodeCommentFinding } from "./src/ui/phone-code-comments";
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import { queuedHint, queuedLabel, queuedRows } from "./src/ui/phone-queue";
@@ -429,6 +436,9 @@ function App() {
   const phoneHasOlder = signal(false);
   // How full the open task's context is; the composer shows it as a thin bar.
   const phoneContext = signal<ContextUsage | null>(null);
+  /** Branches of the open task's checkout, for switching without leaving the task. */
+  const phoneBranchPicker = signal<BranchPickerRow | null>(null);
+  const phoneNewBranch = signal("");
   const phoneSelected = signal<{
     id: string;
     title: string;
@@ -2067,6 +2077,63 @@ const phoneNewFolder = signal("");
       // Worktrees belong to the project, so they are read after the task is open.
       phoneWorktrees.set([]);
       await refreshPhoneWorktrees();
+      await loadPhoneBranches(((thread as { cwd?: string | null }).cwd ?? null));
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Branches belong to the checkout, so they are read after the task is open. */
+  async function loadPhoneBranches(cwd: string | null): Promise<void> {
+    const active = phone();
+    if (!active || !cwd) {
+      phoneBranchPicker.set(null);
+      return;
+    }
+    try {
+      phoneBranchPicker.set(branchPickerFrom(await active.request("git/branches", { cwd })));
+    } catch {
+      // A checkout without git is not an error the reader has to see.
+      phoneBranchPicker.set(null);
+    }
+  }
+
+  /** Switches the open task's checkout to another branch and reloads what it shows. */
+  async function switchPhoneBranch(branch: string): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    busy.set(true);
+    try {
+      const params = branchSwitchParams(selected.cwd, branch);
+      await active.request("git/checkout", params);
+      phoneNotice.set(`Switched to ${params.branch}.`);
+      await loadPhoneBranches(selected.cwd);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Creates a branch in the open checkout and switches to it. */
+  async function createPhoneBranch(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    busy.set(true);
+    try {
+      const params = branchCreateParams(selected.cwd, phoneNewBranch());
+      await active.request("git/createBranch", params);
+      await active.request("git/checkout", {
+        cwd: params.cwd,
+        branch: params.branch,
+      });
+      phoneNotice.set(`Created and switched to ${params.branch}.`);
+      phoneNewBranch.set("");
+      await loadPhoneBranches(selected.cwd);
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -4187,6 +4254,47 @@ const phoneNewFolder = signal("");
             ? card(selected.title, "Live task on your Mac — send, steer, or stop it from here.", (
                 <View class="gap-2">
                   <DetailList rows={selected.settings.map((row) => ({ ...row, mono: false, tone: "neutral" as const }))} />
+                  {phoneBranchPicker() ? (
+                    <View class="gap-1">
+                      <View class="flex-row items-center justify-between">
+                        <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Branch</Text>
+                        <Text class="text-[11px] font-medium text-foreground">
+                          {phoneBranchPicker()?.current ?? "no branch"}
+                        </Text>
+                      </View>
+                      <View class="flex-row flex-wrap gap-2">
+                        {branchPickerRows(phoneBranchPicker()!, "")
+                          .filter((row) => row.state !== "current")
+                          .slice(0, 5)
+                          .map((row) => (
+                            <ActionButton
+                              label={row.state === "elsewhere" ? `${row.branch} (in a worktree)` : row.branch}
+                              onPress={() => {
+                                if (row.state === "elsewhere") {
+                                  phoneNotice.set(`${row.branch} is checked out in another worktree.`);
+                                  return;
+                                }
+                                void switchPhoneBranch(row.branch);
+                              }}
+                              disabled={busy()}
+                            />
+                          ))}
+                      </View>
+                      <Editor
+                        value={phoneNewBranch()}
+                        language="plaintext"
+                        lineNumbers={false}
+                        placeholder="New branch name"
+                        onChange={(event: { value: string }) => phoneNewBranch.set(event.value)}
+                      />
+                      <ActionButton label="Create branch" onPress={() => void createPhoneBranch()} disabled={busy()} />
+                      <ActionButton
+                        label="Reload branches"
+                        onPress={() => void loadPhoneBranches(selected.cwd)}
+                        disabled={busy()}
+                      />
+                    </View>
+                  ) : null}
                   {selected.changes ? (
                     <View class="flex-row items-center justify-between rounded-(--radius) border border-border bg-card px-3 py-2">
                       <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Changes</Text>
