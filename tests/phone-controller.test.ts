@@ -160,6 +160,20 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   second.stop();
 });
 
+test("the appearance preference is stored and repaired on the way in", async () => {
+  const { bridge, controller, store } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+  expect(controller.appearance()).toEqual({ textScale: "default", bubble: "muted" });
+  const next = await controller.setAppearance({ textScale: "large" });
+  // A partial patch keeps the untouched half.
+  expect(next).toEqual({ textScale: "large", bubble: "muted" });
+  expect(store.current()?.appearance?.textScale).toBe("large");
+  await controller.setAppearance({ bubble: "sky" });
+  expect(controller.appearance()).toEqual({ textScale: "large", bubble: "sky" });
+  controller.stop();
+  bridge.stop();
+});
+
 test("completion alerts are a phone preference that survives a relaunch", async () => {
   const { relay, bridge, controller, store } = await rig();
   await controller.connect(bridge.pairingPayloadText());

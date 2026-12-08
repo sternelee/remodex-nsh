@@ -119,6 +119,11 @@ test("the account screen carries the composer defaults", async () => {
   expect(texts).toContain("runtime default");
   expect(texts).toContain("Save model and effort");
   expect(texts).toContain("Use fast speed");
+  // Appearance offers the two things nsh can actually change.
+  expect(texts).toContain("Appearance");
+  expect(texts).toContain("Default text, neutral rows");
+  expect(texts).toContain("Compact");
+  expect(texts).toContain("Neutral");
   // Alerts are their own card, on by default, with a single toggle.
   expect(texts).toContain("Completion alerts");
   expect(texts).toContain("Turn alerts off");

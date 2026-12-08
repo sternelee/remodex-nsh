@@ -25,6 +25,15 @@ import {
   failureMessageOf,
 } from "./src/ui/phone-alerts";
 
+import {
+  BUBBLE_TONE_OPTIONS,
+  TEXT_SCALE_OPTIONS,
+  appearanceSummary,
+  defaultPhoneAppearance,
+  messageRowClass,
+  messageTextClass,
+  type PhoneAppearance,
+} from "./src/ui/phone-appearance";
 import { PREVIEW_NOTICE, previewController } from "./src/ui/controller";
 import type { BridgeController, BridgeControllerSettings } from "./src/ui/controller";
 import { createLiveController } from "./src/ui/live";
@@ -788,8 +797,12 @@ function App() {
     phoneMacs.set(active.trustedMacs());
     phoneActiveMac.set(active.activeMacId());
     phoneAlertsEnabled.set(active.alertsEnabled());
+    phoneAppearance.set(active.appearance());
     refreshPhoneDefaults();
   }
+
+  /** Text size and row tint for the timeline. */
+  const phoneAppearance = signal<PhoneAppearance>(defaultPhoneAppearance());
 
   /** Whether a finished turn may raise a system alert (phone-side preference). */
   const phoneAlertsEnabled = signal<boolean>(true);
@@ -824,6 +837,13 @@ function App() {
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     }
+  }
+
+  /** Saves a piece of the appearance and re-reads the stored value. */
+  async function setPhoneAppearance(patch: Partial<PhoneAppearance>): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    phoneAppearance.set(await active.setAppearance(patch));
   }
 
   /** Turns completion alerts on or off, here and on the Mac's register call. */
@@ -3269,7 +3289,7 @@ function App() {
                     />
                   ) : null}
                   {selected.rows.map((row) => (
-                    <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
+                    <View class={messageRowClass(phoneAppearance().bubble)}>
                       <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
                         {row.streaming ? `${row.label} …` : row.label}
                       </Text>
@@ -3280,14 +3300,14 @@ function App() {
                             markdown={row.text}
                             options={row.streaming ? { streaming: true } : undefined}
                             selectable
-                            class="text-xs text-foreground"
+                            class={messageTextClass(phoneAppearance().textScale)}
                           />
                         ) : row.format === "diff" ? (
                           <DiffView patch={row.text} />
                         ) : row.format === "code" ? (
                           <Text class="font-mono text-[11px] text-foreground">{row.text}</Text>
                         ) : (
-                          <Text class="text-xs text-foreground">{row.text}</Text>
+                          <Text class={messageTextClass(phoneAppearance().textScale)}>{row.text}</Text>
                         )
                       ) : null}
                       {row.detail ? (
@@ -3651,6 +3671,36 @@ function App() {
 
           {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (
             <DetailList rows={phoneUsageRows()} />
+          ))}
+
+          {card("Appearance", "The app's fonts are not available here; size and tint are.", (
+            <View class="gap-2">
+              <DetailList
+                rows={[
+                  { label: "Text", value: appearanceSummary(phoneAppearance()), mono: false, tone: "neutral" },
+                ]}
+              />
+              <View class="flex-row flex-wrap gap-1">
+                {TEXT_SCALE_OPTIONS.map((option) => (
+                  <ActionButton
+                    label={option.label}
+                    onPress={() => void setPhoneAppearance({ textScale: option.value })}
+                    disabled={busy()}
+                    active={phoneAppearance().textScale === option.value}
+                  />
+                ))}
+              </View>
+              <View class="flex-row flex-wrap gap-1">
+                {BUBBLE_TONE_OPTIONS.map((option) => (
+                  <ActionButton
+                    label={option.label}
+                    onPress={() => void setPhoneAppearance({ bubble: option.value })}
+                    disabled={busy()}
+                    active={phoneAppearance().bubble === option.value}
+                  />
+                ))}
+              </View>
+            </View>
           ))}
 
           {card("Completion alerts", "A system alert when a turn finishes somewhere else.", (

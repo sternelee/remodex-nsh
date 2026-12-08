@@ -10,6 +10,7 @@ import {
 } from "../bridge/desktop";
 import { createNativeHttpPost } from "../relay/native-connector";
 import { createTextProfileStore } from "../client/profile";
+import type { PhoneAppearance } from "./phone-appearance";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
 import { readPairingCode } from "./phone-scan";
@@ -136,6 +137,11 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     ready: async () => undefined,
+    appearance: () => ({ textScale: "default", bubble: "muted" }),
+    setAppearance: async (patch: Partial<PhoneAppearance>) => ({
+      textScale: patch.textScale ?? "default",
+      bubble: patch.bubble ?? "muted",
+    }),
     alertsEnabled: () => true,
     setAlertsEnabled: async (enabled: boolean) => enabled,
     composerDefaults: () => ({ model: "", effort: "", serviceTier: "default", accessMode: "on-request" }),

@@ -28,6 +28,10 @@ import {
 } from "./thread-paging";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
+import {
+  normalizeAppearance,
+  type PhoneAppearance,
+} from "./phone-appearance";
 import { createActivityMirror, type PhoneActivityEntry } from "./phone-activity";
 import { filePreviewFrom, type PhoneFilePreview } from "./phone-file-preview";
 import {
@@ -319,6 +323,10 @@ export interface PhoneUiController {
    * Defaults the composer starts from on a task that has no stored settings,
    * the way the iPhone's "Composer Defaults" settings are applied.
    */
+  /** Text size and message-row tint for the timeline. */
+  appearance(): PhoneAppearance;
+  /** Saves the appearance; the timeline re-renders from it. */
+  setAppearance(patch: Partial<PhoneAppearance>): Promise<PhoneAppearance>;
   /** Whether a finished turn may raise a system alert; on by default. */
   alertsEnabled(): boolean;
   /** Turns completion alerts on or off; the Mac is told on the next register. */
@@ -646,6 +654,19 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
 
   function accessModeFor(threadId: string): PhoneAccessMode {
     return accessModeByThread.get(threadId) ?? composerDefaults().accessMode;
+  }
+
+  function appearance(): PhoneAppearance {
+    return normalizeAppearance(profile.appearance);
+  }
+
+  async function setAppearance(patch: Partial<PhoneAppearance>): Promise<PhoneAppearance> {
+    await profileHydration;
+    const next = normalizeAppearance({ ...appearance(), ...patch });
+    profile = { ...profile, appearance: next };
+    await store.save(profile).catch(() => undefined);
+    publish();
+    return next;
   }
 
   function alertsEnabled(): boolean {
@@ -1817,6 +1838,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
     turnOptions: (threadId) => turnOptionsFor(threadId),
+    appearance,
+    setAppearance,
     alertsEnabled,
     setAlertsEnabled,
     composerDefaults,

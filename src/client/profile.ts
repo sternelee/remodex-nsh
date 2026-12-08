@@ -45,6 +45,8 @@ export interface PhoneProfile {
   pendingLoginCallback?: StoredLoginCallback;
   /** Tasks the user pinned in the sidebar, in pin order. */
   pinnedThreadIds?: string[];
+  /** How the timeline renders: text size and message-row tint. */
+  appearance?: { textScale: string; bubble: string };
   /** Whether finished turns may raise a system alert on this phone. */
   alertsEnabled?: boolean;
   /** Defaults the composer starts from on tasks with no stored settings. */
@@ -83,6 +85,7 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
     pinnedThreadIds?: unknown;
     composerDefaults?: unknown;
     alertsEnabled?: unknown;
+    appearance?: unknown;
   };
   if (typeof record.phoneDeviceId !== "string" || !record.phoneDeviceId.trim()) return null;
   if (!isStoredKeyPair(record.stored)) return null;
@@ -178,6 +181,13 @@ export function parsePhoneProfile(value: unknown): PhoneProfile | null {
     }
   }
   if (typeof record.alertsEnabled === "boolean") profile.alertsEnabled = record.alertsEnabled;
+  if (record.appearance && typeof record.appearance === "object") {
+    const appearance = record.appearance as { textScale?: unknown; bubble?: unknown };
+    profile.appearance = {
+      textScale: typeof appearance.textScale === "string" ? appearance.textScale : "default",
+      bubble: typeof appearance.bubble === "string" ? appearance.bubble : "muted",
+    };
+  }
   const defaults = record.composerDefaults;
   if (defaults && typeof defaults === "object" && !Array.isArray(defaults)) {
     const row = defaults as { model?: unknown; effort?: unknown; serviceTier?: unknown; accessMode?: unknown };
@@ -213,6 +223,7 @@ export function serializePhoneProfile(profile: PhoneProfile): string {
     pinnedThreadIds: profile.pinnedThreadIds ?? [],
     composerDefaults: profile.composerDefaults ?? null,
     alertsEnabled: profile.alertsEnabled ?? true,
+    appearance: profile.appearance ?? null,
   });
 }
 
