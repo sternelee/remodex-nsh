@@ -36,6 +36,7 @@ import {
 
 import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
 import { planApprovalPrompt, type ProposedPlan } from "./src/ui/phone-proposed-plan";
+import { sessionDiffLabel, sessionDiffTotals } from "./src/ui/phone-session-diff";
 import { findingLabel, type CodeCommentFinding } from "./src/ui/phone-code-comments";
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import { queuedHint, queuedLabel, queuedRows } from "./src/ui/phone-queue";
@@ -437,6 +438,8 @@ function App() {
     settings: Array<{ label: string; value: string }>;
     /** The project checkout this task runs in, for a worktree fork. */
     cwd: string | null;
+    /** `+12 −3 · 2 changes` for what this task changed since its last push. */
+    changes: string | null;
     /** The turn whose diff the revert button would undo, when one is captured. */
     revertTurnId: string | null;
     revertDiff: string;
@@ -2051,6 +2054,7 @@ const phoneNewFolder = signal("");
         status: phoneStatusLine(model),
         settings: phoneSettingLabels(model),
         cwd: ((thread as { cwd?: string | null }).cwd ?? null),
+        changes: sessionDiffLabel(sessionDiffTotals(model.messages(), "unpushed")),
         revertTurnId: lastTurnId(),
         revertDiff: diffForTurn(
           model.diffs().map((entry) => ({ turnId: entry.turnId, diff: entry.diff })),
@@ -2085,6 +2089,7 @@ const phoneNewFolder = signal("");
           rows: phoneMessageRows(model.messages()),
           plan: phonePlanRows(model),
           status: phoneStatusLine(model),
+          changes: sessionDiffLabel(sessionDiffTotals(model.messages(), "unpushed")),
         });
       }
       phoneHasOlder.set(active.hasOlderTurns(selected.id));
@@ -2737,6 +2742,7 @@ const phoneNewFolder = signal("");
           rows: phoneMessageRows(model.messages()),
           plan: phonePlanRows(model),
           status: phoneStatusLine(model),
+          changes: sessionDiffLabel(sessionDiffTotals(model.messages(), "unpushed")),
         });
       }
     } catch (error) {
@@ -4179,6 +4185,12 @@ const phoneNewFolder = signal("");
             ? card(selected.title, "Live task on your Mac — send, steer, or stop it from here.", (
                 <View class="gap-2">
                   <DetailList rows={selected.settings.map((row) => ({ ...row, mono: false, tone: "neutral" as const }))} />
+                  {selected.changes ? (
+                    <View class="flex-row items-center justify-between rounded-(--radius) border border-border bg-card px-3 py-2">
+                      <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Changes</Text>
+                      <Text class="text-[11px] font-medium text-foreground">{selected.changes}</Text>
+                    </View>
+                  ) : null}
                   {phoneContext() || selected ? (
                     <View class="gap-1">
                       <View class="flex-row items-center justify-between">
