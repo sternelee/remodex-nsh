@@ -32,6 +32,7 @@ import { planApprovalPrompt, type ProposedPlan } from "./src/ui/phone-proposed-p
 import { findingLabel, type CodeCommentFinding } from "./src/ui/phone-code-comments";
 import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import { queuedHint, queuedLabel, queuedRows } from "./src/ui/phone-queue";
+import { canRenderPatch, parsePatchFiles, patchSummaryLine } from "./src/ui/phone-diffs";
 import {
   contextStatusLine,
   draftAfterCommand,
@@ -451,6 +452,8 @@ function App() {
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
   /** Follow-ups the bridge is holding until the running turn settles. */
   const phoneQueued = signal<string[]>([]);
+  /** Which file's diff is open, as `${rowId}::${path}`; empty means all closed. */
+  const phoneDiffOpen = signal<string>("");
   const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
   const phoneAccountRows = signal<DetailRow[]>([]);
   const phoneAccountAlert = signal("");
@@ -2426,6 +2429,48 @@ function App() {
     );
   }
 
+  /**
+   * A turn's patch, split by file. One small file is drawn directly; anything
+   * else becomes a list, because a phone cannot scroll a four-file patch and
+   * still find the line it was told to look at.
+   */
+  function renderDiffRow(row: PhoneMessageRow): JSX.Element {
+    const files = parsePatchFiles(row.text);
+    if (!files.length) return <Text class="font-mono text-[11px] text-foreground">{row.text}</Text>;
+    const single = files.length === 1 ? files[0]! : null;
+    if (single && canRenderPatch(single.body)) return <DiffView patch={single.body} />;
+    return (
+      <View class="gap-1 rounded-(--radius) border border-border bg-card p-2">
+        <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{patchSummaryLine(files)}</Text>
+        {files.map((file) => {
+          const key = `${row.id}::${file.path}`;
+          const open = phoneDiffOpen() === key;
+          const renderable = canRenderPatch(file.body);
+          return (
+            <View class="gap-1">
+              <View class="flex-row items-center justify-between gap-2">
+                <Text class="flex-1 font-mono text-[11px] text-foreground">{file.path}</Text>
+                <Text class="text-[10px] text-emerald-500">+{file.additions}</Text>
+                <Text class="text-[10px] text-destructive">−{file.deletions}</Text>
+                <ActionButton
+                  label={open ? "Hide" : "Show"}
+                  onPress={() => phoneDiffOpen.set(open ? "" : key)}
+                  disabled={!renderable}
+                />
+              </View>
+              {open && renderable ? <DiffView patch={file.body} /> : null}
+              {open && !renderable ? (
+                <Text class="text-[10px] text-muted-foreground">
+                  {file.binary ? "A binary file — open it on the Mac." : "Too large to show here — open it on the Mac."}
+                </Text>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    );
+  }
+
   function renderThinkingRow(row: PhoneMessageRow): JSX.Element {
     const content = row.thinking;
     if (!content) return <View />;
@@ -3573,7 +3618,7 @@ function App() {
                             class={messageTextClass(phoneAppearance().textScale)}
                           />
                         ) : row.format === "diff" ? (
-                          <DiffView patch={row.text} />
+                          renderDiffRow(row)
                         ) : row.format === "code" ? (
                           <Text class="font-mono text-[11px] text-foreground">{row.text}</Text>
                         ) : (
