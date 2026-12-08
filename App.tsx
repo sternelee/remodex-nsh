@@ -2697,11 +2697,13 @@ const phoneNewFolder = signal("");
    * The original hands a prefilled `mailto:` to the mail app. nsh has no API to hand
    * a URL to another app on iOS, so the same report is copied instead.
    */
-  async function copyFeedbackEmail(): Promise<void> {
+  /** Copies the developer's address, prefilled with an error when there is one. */
+  async function copyFeedbackEmail(errorMessage?: string): Promise<void> {
     const current = snapshot();
     const selected = phoneSelected();
+    const report = (errorMessage ?? "").trim();
     const url = feedbackMailtoUrl({
-      errorMessage: current.lastError ?? phoneNotice(),
+      errorMessage: report || current.lastError || phoneNotice(),
       threadId: selected?.id ?? null,
       connected: current.connectionStatus === "connected",
       appLabel: `Remodex ${APP_VERSION} (${hostIsMobile ? "iPhone" : "Mac"})`,
@@ -2711,7 +2713,7 @@ const phoneNewFolder = signal("");
     try {
       await Clipboard.writeText(url);
       phoneNotice.set(
-        current.lastError || phoneNotice()
+        report || current.lastError || phoneNotice()
           ? "Copied a feedback email with the last error. Paste it into a message to the developer."
           : "Copied the developer's address. Describe what went wrong before sending it."
       );
@@ -4312,6 +4314,16 @@ const phoneNewFolder = signal("");
                         <Text class={row.failed ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
                           {row.detail}
                         </Text>
+                      ) : null}
+                      {row.failed ? (
+                        <ActionButton
+                          label="Report error"
+                          onPress={() =>
+                            void copyFeedbackEmail(
+                              `${row.label}: ${row.text}${row.detail ? `\n${row.detail}` : ""}`
+                            )
+                          }
+                        />
                       ) : null}
                       {row.plan ? (
                         <View class="gap-1 rounded-(--radius) border border-sky-500/40 bg-sky-500/10 p-2">
