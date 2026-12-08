@@ -28,6 +28,7 @@ import {
 } from "./src/ui/phone-alerts";
 
 import { bannerClasses, finishBanner, type FinishBanner } from "./src/ui/phone-banner";
+import { impactHaptic, outcomeHaptic, selectionHaptic } from "./src/ui/phone-haptics";
 import {
   contextStatusLine,
   draftAfterCommand,
@@ -1792,6 +1793,7 @@ function App() {
    * surface already lives, which is better than a silent no-op.
    */
   async function chooseSlashCommand(command: SlashCommand): Promise<void> {
+    selectionHaptic();
     phonePrompt.set(draftAfterCommand(phonePrompt(), command));
     const hint = slashCommandHint(command);
     if (hint) {
@@ -1835,6 +1837,7 @@ function App() {
       phoneNotice.set("Type what Codex should do first.");
       return;
     }
+    impactHaptic("light");
     rememberPhoneTurnOptions(selected.id);
     busy.set(true);
     try {
@@ -2540,6 +2543,7 @@ function App() {
     const active = phone();
     const selected = phoneSelected();
     if (!active || !selected) return;
+    impactHaptic("medium");
     try {
       await active.interruptTurn(selected.id, lastTurnId() ?? undefined);
       phoneNotice.set("Stop requested.");
@@ -2623,6 +2627,7 @@ function App() {
       active.onNotification((method, params) => {
         if (method === "remodex/terminal/output") refreshPhoneTerminal();
         if (method !== "turn/completed" && method !== "turn/failed") return;
+        outcomeHaptic(method);
         const threadId = typeof params.threadId === "string" ? params.threadId.trim() : "";
         // In the foreground a banner is enough; the alert is for when nobody looks.
         const banner = finishBanner({

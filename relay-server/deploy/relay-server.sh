@@ -16,7 +16,7 @@ umask 022
 PROG="remodex-relay"
 
 # --- locate ourselves ---------------------------------------------------------
-self="$0"
+self="${0#./}"
 case "$self" in
     */*) ;;
     *) self="$(command -v "$self" 2>/dev/null || printf '%s' "$self")" ;;
@@ -282,20 +282,33 @@ drop_privileges() {
     exec su -p -s /bin/sh -c "$cmd" "$RELAY_USER"
 }
 
+# Create (or fall back from) the pid/log directories. Called for every command
+# so that `status`, `logs`, ... look at the same files `start` writes.
+#   prepare_dirs        read-only commands keep the system paths when files exist there
+#   prepare_dirs write  commands that write fall back to ~/.remodex-relay when needed
 prepare_dirs() {
+    DIRS_WRITABLE=1
     pid_dir="${RELAY_PID_FILE%/*}"
     log_dir="${RELAY_LOG_FILE%/*}"
-    if mkdir -p "$pid_dir" "$log_dir" 2>/dev/null && [ -w "$pid_dir" ] && [ -w "$log_dir" ]; then
+    mkdir -p "$pid_dir" "$log_dir" 2>/dev/null
+    if [ -w "$pid_dir" ] && [ -w "$log_dir" ]; then
         if as_root && [ -n "$RELAY_USER" ] && [ "$RELAY_USER" != "root" ]; then
             chown -R "$RELAY_USER" "$pid_dir" "$log_dir" 2>/dev/null
         fi
         return 0
     fi
-    fallback="${HOME:-/tmp}/.remodex-relay"
-    mkdir -p "$fallback" || die "cannot create $fallback"
-    RELAY_PID_FILE="$fallback/relay.pid"
-    RELAY_LOG_FILE="$fallback/relay.log"
-    warn "cannot write to $pid_dir or $log_dir; using $fallback for the pid and log files"
+    if [ "${1-}" = "write" ] || { [ ! -e "$RELAY_PID_FILE" ] && [ ! -e "$RELAY_LOG_FILE" ]; }; then
+        # Cannot use the system paths: use the user's home instead.
+        fallback="${HOME:-/tmp}/.remodex-relay"
+        mkdir -p "$fallback" || die "cannot create $fallback"
+        DIRS_FALLBACK="$fallback"
+        DIRS_SYSTEM="$pid_dir or $log_dir"
+        RELAY_PID_FILE="$fallback/relay.pid"
+        RELAY_LOG_FILE="$fallback/relay.log"
+        return 0
+    fi
+    # Read-only observer (another user's relay): keep the system paths.
+    DIRS_WRITABLE=""
 }
 
 rotate_log() {
@@ -309,6 +322,12 @@ rotate_log() {
 
 # --- commands -----------------------------------------------------------------
 cmd_start() {
+    if [ -n "${DIRS_FALLBACK-}" ]; then
+        warn "cannot write to $DIRS_SYSTEM; using $DIRS_FALLBACK for the pid and log files"
+    fi
+    if [ -z "${DIRS_WRITABLE-}" ]; then
+        die "pid/log directories are not writable; run as root, as RELAY_USER, or set RELAY_PID_FILE and RELAY_LOG_FILE"
+    fi
     if relay_pids; then
         pid="$(first_pid)"
         [ "$(read_pidfile)" = "$pid" ] || write_pidfile "$pid"
@@ -316,7 +335,6 @@ cmd_start() {
         return 0
     fi
     require_binary
-    prepare_dirs
     rotate_log
     rm -f "$RELAY_PID_FILE"
     if as_root && [ -z "$RELAY_USER" ]; then
@@ -570,6 +588,11 @@ cmd="${1-}"
 
 case "$cmd" in
     start|run) drop_privileges "$cmd" "$@" ;;
+esac
+case "$cmd" in
+    install|help|-h|--help|"") ;;
+    start|restart) prepare_dirs write ;;
+    *) prepare_dirs ;;
 esac
 
 case "$cmd" in
