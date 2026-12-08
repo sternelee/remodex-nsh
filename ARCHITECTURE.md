@@ -99,6 +99,12 @@ Signatures: `macSignature = Ed25519(macIdentity, transcript)`,
 `phoneSignature = Ed25519(phoneIdentity, transcript ‖ lengthPrefixed("client-auth"))`.
 Public keys travel as base64 of the raw 32-byte key; nonces as base64 of raw bytes.
 
+Revoking a device (`MacSecureTransport.forgetTrustedPhone`) drops it from the trusted map, closes
+the live channel when that phone is the one connected, and answers `secureError phone_not_trusted`
+so the phone returns to "re-pair required" instead of retrying a dead channel. The bridge persists
+the shortened map, so the revoke survives a restart; `tests/secure-revoke.test.ts` covers the
+connected, unknown, reconnect-refused and re-pair paths.
+
 Failure paths answer `secureError` with a stable code (`update_required`, `pairing_expired`,
 `phone_not_trusted`, `phone_identity_changed`, `invalid_client_auth`, `invalid_envelope`,
 `decrypt_failed`, …) — the same vocabulary the phone switches on.
@@ -153,7 +159,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (547 nsh tests across 60 files, 30 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (559 nsh tests across 62 files, 30 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.

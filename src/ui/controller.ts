@@ -5,6 +5,8 @@ import type { JsonValue } from "../core/json";
 import type { BridgeSnapshot, ThreadSummary } from "./state";
 import { normalizeThreadList } from "./state";
 
+import type { TrustedDeviceRow } from "../bridge/trusted-devices";
+
 export interface BridgeControllerSettings {
   relayUrl: string;
   sessionId: string;
@@ -30,6 +32,9 @@ export interface BridgeController {
   installLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }>;
   removeLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string }>;
   liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number };
+  /** Phones this Mac trusts; the bridge screen lists them with a Remove action. */
+  trustedDevices(): TrustedDeviceRow[];
+  forgetTrustedDevice(phoneDeviceId: string): Promise<{ forgotten: boolean; connected: boolean }>;
   stop(): void;
   logLines(): string[];
 }
@@ -109,6 +114,10 @@ export function previewController(): BridgeController {
     installLaunchAgent: async () => ({ installed: false, loaded: false, detail: "Login agent needs the live bridge." }),
     removeLaunchAgent: async () => ({ installed: false, loaded: false, detail: "Login agent needs the live bridge." }),
     liveMirrorStatus: () => ({ watching: [], lastPollAt: null, failures: 0 }),
+    trustedDevices: () => [
+      { deviceId: "dev_preview1", fingerprint: "9F3C-1D20", connected: true },
+    ],
+    forgetTrustedDevice: () => Promise.resolve({ forgotten: true, connected: false }),
     stop: () => {},
     logLines: () => log.slice(),
   };

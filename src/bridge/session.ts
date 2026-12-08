@@ -130,6 +130,11 @@ export interface BridgeSession {
   /** Waits for every queued phone write to be encrypted and relayed. */
   settle(): Promise<void>;
   /**
+   * Revokes one phone's pairing. Connected phones are cut off immediately, so
+   * "remove this device" is not a promise the bridge cannot keep.
+   */
+  forgetTrustedPhone(phoneDeviceId: string): Promise<{ forgotten: boolean; connected: boolean }>;
+  /**
    * Issues a bridge-owned request to the Codex app-server, for local UI work
    * (thread lists, account status) that must not wait on a phone round-trip.
    */
@@ -423,6 +428,18 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     }
   }
 
+  async function forgetTrustedPhone(
+    phoneDeviceId: string,
+  ): Promise<{ forgotten: boolean; connected: boolean }> {
+    const outcome = secure.forgetTrustedPhone(phoneDeviceId);
+    if (outcome.reply) {
+      // Telling the phone why beats letting it sit on a dead channel.
+      await relay?.send(outcome.reply);
+    }
+    if (outcome.forgotten) publish();
+    return { forgotten: outcome.forgotten, connected: outcome.connected };
+  }
+
   options.codex.onMessage((raw) => {
     // Tracked, not fire-and-forget: row enrichment awaits disk reads before the
     // reply is relayed, so `settle()` must know this work is still outstanding.
@@ -524,6 +541,7 @@ export function createBridgeSession(options: BridgeSessionOptions): BridgeSessio
     },
     handleRelayFrame,
     settle,
+    forgetTrustedPhone,
     codexRequest,
     sendToPhone,
     activity: () => activityProjector,

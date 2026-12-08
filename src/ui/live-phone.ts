@@ -136,6 +136,7 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     listThreads: async () => sample,
+    listArchivedThreads: async () => [],
     readWorkspaceImage: async (path: string) => ({
       path,
       fileName: path.split("/").pop() ?? path,

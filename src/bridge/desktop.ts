@@ -66,6 +66,8 @@ import {
   createThreadContextHandler,
   createWorkspaceHandler,
 } from "./local-handlers";
+import { trustedDeviceRows } from "./trusted-devices";
+import type { TrustedDeviceRow } from "./trusted-devices";
 import { createProjectOperations } from "./project";
 import type { ProjectDirent, ProjectFileSystem } from "./project";
 import { readLatestContextWindowUsage } from "./rollout";
@@ -75,7 +77,7 @@ import { createThreadRuntimeSettingsStore, observeThreadSettingsNotification } f
 import { BRIDGE_VERSION } from "./session";
 import type { JsonValue } from "../core/json";
 import { asTrimmedString, parseJsonObject } from "../core/json";
-import { generateDeviceIdentity, importIdentity } from "../secure/keys";
+import { fingerprint, generateDeviceIdentity, importIdentity } from "../secure/keys";
 import type { IdentityWithKey, StoredKeyPair } from "../secure/keys";
 import { MemoryTrustedPhoneStore } from "../secure/mac";
 import { randomId } from "../core/encoding";
@@ -788,6 +790,10 @@ export interface DesktopBridge {
   removeLaunchAgent(): Promise<{ installed: boolean; loaded: boolean; detail: string; plistPath: string }>;
   /** Live mirror of desktop-owned turns into phone notifications. */
   liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number };
+  /** The phones this Mac trusts, for the paired-devices list. */
+  trustedDevices(): TrustedDeviceRow[];
+  /** Revokes a phone; it has to scan a new code to get back in. */
+  forgetTrustedDevice(phoneDeviceId: string): Promise<{ forgotten: boolean; connected: boolean }>;
   stop(): void;
 }
 
@@ -1211,6 +1217,16 @@ export async function startDesktopBridge(options: {
     installLaunchAgent: () => launchAgent.install(),
     removeLaunchAgent: () => launchAgent.uninstall(),
     liveMirrorStatus: () => liveMirror.status(),
+    trustedDevices: () => trustedDeviceRows(session.secure.trustedPhoneKeys(), {
+      connectedDeviceId: session.secure.debugState().phoneDeviceId,
+      fingerprintOf: fingerprint,
+    }),
+    async forgetTrustedDevice(phoneDeviceId: string) {
+      const outcome = await session.forgetTrustedPhone(phoneDeviceId);
+      // Rewrite the file even when nothing changed: the store and disk must agree.
+      await saveTrustedPhones(dataDir, session.secure.trustedPhoneKeys());
+      return { forgotten: outcome.forgotten, connected: outcome.connected };
+    },
     stop() {
       liveMirror.stop();
       void pi.shutdown();

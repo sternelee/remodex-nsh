@@ -896,6 +896,33 @@ test("compacting a task asks the app-server for a compaction turn", async () => 
   bridge.stop();
 });
 
+test("the archived screen asks for archived tasks and can restore one", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+  const listing = controller.listArchivedThreads();
+  await waitFor(() => codex.sent.length > 0);
+  const listRequest = codex.lastRequest();
+  expect(listRequest.method).toBe("thread/list");
+  expect((listRequest.params as Record<string, unknown>).archived).toBe(true);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: listRequest.id,
+    result: { data: [{ id: "thread_old", title: "Old task", updatedAt: 1_800_000 }] },
+  });
+  const archived = await listing;
+  expect(archived.map((row) => row.id)).toEqual(["thread_old"]);
+
+  const restoring = controller.archiveThread("thread_old", false);
+  await waitFor(() => codex.sent.length > 1);
+  const unarchive = codex.lastRequest();
+  expect(unarchive.method).toBe("thread/unarchive");
+  expect(unarchive.params).toEqual({ threadId: "thread_old" } as never);
+  codex.deliver({ jsonrpc: "2.0", id: unarchive.id, result: {} });
+  await restoring;
+  controller.stop();
+  bridge.stop();
+});
+
 test("a permission change walks the spellings until the Mac accepts one", async () => {
   const seen: Array<Record<string, unknown>> = [];
   // Stands in for a Mac that knows `approvalPolicy` but not `approvalsReviewer`.

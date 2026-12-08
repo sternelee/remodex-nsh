@@ -24,6 +24,21 @@ test("shows the bridge status and pairing controls", async () => {
   expect(texts).toContain("Activity");
 });
 
+test("the bridge screen lists paired devices and can revoke one", async () => {
+  const app = await openMac();
+  await app.waitUntil(() => app.texts().some((text) => text === "Paired devices"));
+  const texts = app.texts();
+  expect(texts).toContain("Paired devices");
+  expect(texts.some((text) => text.includes("dev_preview1"))).toBe(true);
+  expect(texts.some((text) => text.includes("9F3C-1D20"))).toBe(true);
+
+  const before = app.texts().length;
+  app.press("Remove");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("scan a new pairing code")));
+  expect(app.texts().length).toBeGreaterThan(0);
+  expect(before).toBeGreaterThan(0);
+});
+
 test("lists the tasks reported by the runtime", async () => {
   const app = await openMac();
   await app.waitUntil(() => app.texts().some((text) => text === "Chats"));
@@ -222,6 +237,19 @@ test("phone account screen shows the pairing identity", async () => {
   expect(texts).toContain("Usage limits");
 });
 
+test("the phone can open the archived list and sees an empty state", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+  app.press("Archived");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("No archived tasks")),
+  );
+  expect(app.texts().some((text) => text.includes("No archived tasks"))).toBe(true);
+});
+
 test("the tools screen exposes git, pets, voice and push actions", async () => {
   const app = await openMac();
   app.press("Tools");
@@ -230,6 +258,20 @@ test("the tools screen exposes git, pets, voice and push actions", async () => {
   for (const label of ["Git status", "Git diff", "Git log", "List pets", "OpenCode models", "Transcribe", "Register device", "Bridge log", "Start shell", "Shell status"]) {
     expect(texts.includes(label)).toBe(true);
   }
+});
+
+test("the worktree card explains itself before it can list anything", async () => {
+  const app = await openMac();
+  await app.press("Tools");
+  await app.waitUntil(() => app.texts().some((text) => text === "Managed worktrees"));
+  expect(app.texts()).toContain("List worktrees");
+  expect(app.texts()).toContain("No managed worktrees listed yet.");
+
+  app.press("List worktrees");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.includes("Enter a repo path first")),
+  );
+  expect(app.texts().some((text) => text.includes("Enter a repo path first"))).toBe(true);
 });
 
 test("the phone tools screen drives git, shell, voice, pets and push", async () => {

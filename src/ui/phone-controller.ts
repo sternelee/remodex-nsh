@@ -198,6 +198,8 @@ export interface PhoneUiController {
   readPairingImage(bytes: Uint8Array): Promise<PairingCodeRead>;
   disconnect(): void;
   listThreads(): Promise<ThreadSummary[]>;
+  /** Server-archived tasks, so the archived screen is not an empty placeholder. */
+  listArchivedThreads(): Promise<ThreadSummary[]>;
   openThread(threadId: string): Promise<ThreadMessageLine[]>;
   /** Structured view of one thread: kinds, plan steps, streaming, prompts. */
   threadModel(threadId: string): Promise<ThreadModel>;
@@ -1472,6 +1474,16 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         if (row.runtimeSettings) applyRuntimeSettings(row.id, row.runtimeSettings);
       }
       return rows.filter((row) => !hiddenThreadIds.has(row.id));
+    },
+    listArchivedThreads: async () => {
+      const current = requireSession("Loading archived tasks");
+      // `archived: true` is the app-server's own filter; the same page decoder
+      // normalises whatever shape the runtime answers with.
+      const value = (await current.listThreads({
+        archived: true,
+        limit: 50,
+      } as unknown as JsonValue)) as JsonValue;
+      return normalizeThreadList(value, now());
     },
     openThread: async (threadId) => {
       const current = requireSession("Opening the task");

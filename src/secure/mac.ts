@@ -47,6 +47,8 @@ import { OutboundReplayBuffer, type ReplayFrame } from "./replay";
 export interface TrustedPhoneStore {
   get(phoneDeviceId: string): string | undefined;
   remember(phoneDeviceId: string, publicKey: string): void;
+  /** Drops a pairing; a revoked phone has to scan a new code to get back in. */
+  forget(phoneDeviceId: string): void;
   all(): Record<string, string>;
 }
 
@@ -59,6 +61,10 @@ export class MemoryTrustedPhoneStore implements TrustedPhoneStore {
 
   get(phoneDeviceId: string): string | undefined {
     return this.phones.get(phoneDeviceId);
+  }
+
+  forget(phoneDeviceId: string): void {
+    this.phones.delete(phoneDeviceId);
   }
 
   remember(phoneDeviceId: string, publicKey: string): void {
@@ -172,6 +178,30 @@ export class MacSecureTransport {
 
   trustedPhoneKeys(): Record<string, string> {
     return this.trustedPhones.all();
+  }
+
+  /**
+   * Revokes one pairing. A phone that is connected right now also loses its
+   * keys, so its next frame fails to decrypt; the caller sends the returned
+   * `secureError` so it goes back to "re-pair required" instead of hanging.
+   */
+  forgetTrustedPhone(phoneDeviceId: string): {
+    forgotten: boolean;
+    connected: boolean;
+    reply: string | null;
+  } {
+    const deviceId = phoneDeviceId.trim();
+    if (!deviceId || this.trustedPhones.get(deviceId) === undefined) {
+      return { forgotten: false, connected: false, reply: null };
+    }
+    this.trustedPhones.forget(deviceId);
+    const connected = this.session?.phoneDeviceId === deviceId;
+    if (connected) this.session = null;
+    return {
+      forgotten: true,
+      connected,
+      reply: JSON.stringify(secureError("phone_not_trusted")),
+    };
   }
 
   createPairingPayload(relayUrl?: string): PairingPayload {

@@ -7,6 +7,8 @@ import type { BridgeSnapshot, ThreadSummary } from "./state";
 import { recentLogLines, stampLogLine } from "./state";
 import { desktopDataDir, saveSettings, startDesktopBridge } from "../bridge/desktop";
 import type { DesktopBridge, DesktopSettings } from "../bridge/desktop";
+import { revokeSummary } from "../bridge/trusted-devices";
+import type { TrustedDeviceRow } from "../bridge/trusted-devices";
 
 const MAX_LOG_LINES = 200;
 
@@ -125,6 +127,16 @@ export async function createLiveController(): Promise<BridgeController | null> {
     },
     liveMirrorStatus(): { watching: string[]; lastPollAt: number | null; failures: number } {
       return current?.liveMirrorStatus() ?? { watching: [], lastPollAt: null, failures: 0 };
+    },
+    trustedDevices(): TrustedDeviceRow[] {
+      return current?.trustedDevices() ?? [];
+    },
+    async forgetTrustedDevice(phoneDeviceId: string): Promise<{ forgotten: boolean; connected: boolean }> {
+      const active = current;
+      if (!active) return { forgotten: false, connected: false };
+      const outcome = await active.forgetTrustedDevice(phoneDeviceId);
+      pushLog(revokeSummary(outcome));
+      return outcome;
     },
     stop(): void {
       current?.stop();

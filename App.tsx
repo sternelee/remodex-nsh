@@ -137,6 +137,8 @@ import { rateLimitRowSummary } from "./src/ui/phone-usage";
 import { threadIdFromLink } from "./src/ui/phone-links";
 import type { PhoneUiController, PhoneUiSnapshot } from "./src/ui/phone-controller";
 import type { PhoneConnectionState } from "./src/client/phone-session";
+import { revokeSummary } from "./src/bridge/trusted-devices";
+import type { TrustedDeviceRow } from "./src/bridge/trusted-devices";
 import {
   accountRows,
   bridgeDetailRows,
@@ -363,6 +365,14 @@ function App() {
   const phoneGroupMode = signal<"activity" | "projects" | "chats">("projects");
   /** Pinned task ids, restored from the phone profile when the list loads. */
   const phonePinned = signal<string[]>([]);
+  /** Archived tasks, loaded on demand the way the iPhone's archived screen is. */
+  const phoneArchived = signal<boolean>(false);
+  const phoneArchivedRows = signal<ThreadSummary[]>([]);
+  /** Repo the worktree cleanup card acts on, plus the rows it last listed. */
+  const worktreeCwd = signal<string>("");
+  const worktreeRows = signal<Array<{ path: string; branch: string; isClean: boolean }>>([]);
+  /** Phones this Mac trusts; removing one revokes its pairing. */
+  const pairedDevices = signal<TrustedDeviceRow[]>([]);
   const phoneSteer = signal("");
   const phoneModel = signal("");
   const phoneEffort = signal("");
@@ -459,6 +469,23 @@ function App() {
     pairingText.set(active.pairingPayloadText());
     log.set(active.logLines());
     settingsDraft.set(active.settings());
+    pairedDevices.set(active.trustedDevices());
+  }
+
+  /** Revokes one pairing and reports whether the phone was actually cut off. */
+  async function forgetDevice(deviceId: string): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    busy.set(true);
+    try {
+      const outcome = await active.forgetTrustedDevice(deviceId);
+      notice.set(revokeSummary(outcome));
+      refreshSnapshot();
+    } catch (error) {
+      notice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
   }
 
   async function refreshThreads(): Promise<void> {
@@ -626,6 +653,53 @@ function App() {
       }
     } catch (error) {
       pushToolLine(`${method} failed: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
+
+  /** Lists the Codex-managed worktrees under the repo in the card. */
+  async function loadManagedWorktrees(): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    const cwd = worktreeCwd().trim();
+    if (!cwd) {
+      pushToolLine("Enter a repo path first — managed worktrees are listed per checkout.");
+      return;
+    }
+    try {
+      const result = (await active.request("git/listManagedWorktrees", { cwd } as unknown as JsonValue)) as {
+        worktrees?: unknown;
+      };
+      const rows = Array.isArray(result.worktrees) ? result.worktrees : [];
+      worktreeRows.set(
+        rows.map((row) => {
+          const entry = row as { path?: unknown; branch?: unknown; isClean?: unknown };
+          return {
+            path: typeof entry.path === "string" ? entry.path : "",
+            branch: typeof entry.branch === "string" ? entry.branch : "(detached)",
+            isClean: entry.isClean !== false,
+          };
+        }),
+      );
+      pushToolLine(`git/listManagedWorktrees → ${rows.length} worktree(s)`);
+    } catch (error) {
+      pushToolLine(
+        `git/listManagedWorktrees failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
+  /** Removes one managed worktree; dirty ones are refused with the reason. */
+  async function removeManagedWorktree(path: string): Promise<void> {
+    const active = controller();
+    if (!active) return;
+    const cwd = worktreeCwd().trim();
+    if (!cwd) return;
+    try {
+      await active.request("git/removeWorktreeSafely", { cwd, worktreePath: path } as unknown as JsonValue);
+      worktreeRows.set(worktreeRows().filter((row) => row.path !== path));
+      pushToolLine(`removed ${path}`);
+    } catch (error) {
+      pushToolLine(`remove failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
 
@@ -902,6 +976,42 @@ function App() {
    * Follows every task the list shows so the bridge only pushes activity for
    * rows this phone can actually see.
    */
+  /** Shows or hides the archived list, loading it the first time it is opened. */
+  async function toggleArchived(): Promise<void> {
+    if (phoneArchived()) {
+      phoneArchived.set(false);
+      return;
+    }
+    const active = phone();
+    if (!active) return;
+    phoneArchived.set(true);
+    busy.set(true);
+    try {
+      phoneArchivedRows.set(await active.listArchivedThreads());
+    } catch (error) {
+      notice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** Restores an archived task and drops it from the archived list. */
+  async function restoreArchivedThread(threadId: string): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    busy.set(true);
+    try {
+      await active.archiveThread(threadId, false);
+      phoneArchivedRows.set(phoneArchivedRows().filter((row) => row.id !== threadId));
+      notice.set("Restored to the sidebar.");
+      await refreshPhoneThreads();
+    } catch (error) {
+      notice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
   async function syncPhoneActivity(threads: ThreadSummary[]): Promise<void> {
     const active = phone();
     if (!active || active.snapshot().state !== "encrypted") return;
@@ -2353,6 +2463,31 @@ function App() {
           <DetailList rows={detailRows()} />
         ))}
 
+        {card("Paired devices", "Removing one makes it scan a new pairing code.", (
+          <View class="gap-2">
+            {pairedDevices().length === 0 ? (
+              <Text class="text-xs text-muted-foreground">No phones paired yet.</Text>
+            ) : null}
+            {pairedDevices().map((device) => (
+              <View class="flex-row items-center justify-between gap-2 rounded-(--radius) border border-border bg-muted p-2">
+                <View class="flex-1 gap-1">
+                  <Text class="text-xs text-foreground">{device.deviceId}</Text>
+                  <Text class="font-mono text-[11px] text-muted-foreground">
+                    {device.fingerprint}
+                    {device.connected ? " · connected" : ""}
+                  </Text>
+                </View>
+                <ActionButton
+                  label="Remove"
+                  onPress={() => void forgetDevice(device.deviceId)}
+                  disabled={busy()}
+                />
+              </View>
+            ))}
+            <ActionButton label="Refresh devices" onPress={() => refreshSnapshot()} />
+          </View>
+        ))}
+
         {card("Activity", "Local bridge log; nothing here is sent to the relay.", (
           <View class="gap-1">
             {recentLogLines(log(), 8).map((line) => (
@@ -2452,6 +2587,37 @@ function App() {
               <ActionButton label="Git log" onPress={() => void runBridgeMethod("git/log", {})} disabled={busy()} />
             </View>
             {gitDiff() ? <DiffView patch={gitDiff()} /> : null}
+          </View>
+        ))}
+        {card("Managed worktrees", "Clean up the checkouts Codex cut for parallel tasks.", (
+          <View class="gap-2">
+            <Editor
+              value={worktreeCwd()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="/Users/you/project"
+              onChange={(event: { value: string }) => worktreeCwd.set(event.value)}
+            />
+            <View class="flex-row gap-2">
+              <ActionButton label="List worktrees" onPress={() => void loadManagedWorktrees()} disabled={busy()} />
+            </View>
+            {worktreeRows().map((row) => (
+              <View class="gap-1 rounded-(--radius) border border-border bg-muted p-2">
+                <Text class="font-mono text-[11px] text-foreground">{row.path}</Text>
+                <Text class="text-[11px] text-muted-foreground">
+                  {row.branch}
+                  {row.isClean ? "" : " · uncommitted changes"}
+                </Text>
+                <ActionButton
+                  label="Remove worktree"
+                  onPress={() => void removeManagedWorktree(row.path)}
+                  disabled={busy()}
+                />
+              </View>
+            ))}
+            {worktreeRows().length === 0 ? (
+              <Text class="text-xs text-muted-foreground">No managed worktrees listed yet.</Text>
+            ) : null}
           </View>
         ))}
         {card("Codex pets", "Sprite sheets the Codex desktop app installed on this Mac.", (
@@ -2871,7 +3037,32 @@ function App() {
                   disabled={busy()}
                   active={phoneGroupMode() === "chats"}
                 />
+                <ActionButton
+                  label="Archived"
+                  onPress={() => void toggleArchived()}
+                  disabled={busy()}
+                  active={phoneArchived()}
+                />
               </View>
+              {phoneArchived() ? (
+                <View class="gap-1">
+                  <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Archived</Text>
+                  {phoneArchivedRows().map((row) => (
+                    <View class="gap-1 rounded-(--radius) border border-border bg-muted p-3">
+                      <Text class="text-sm text-foreground">{row.title}</Text>
+                      <Text class="text-[11px] text-muted-foreground">{row.updatedLabel}</Text>
+                      <ActionButton
+                        label="Restore"
+                        onPress={() => void restoreArchivedThread(row.id)}
+                        disabled={busy()}
+                      />
+                    </View>
+                  ))}
+                  {phoneArchivedRows().length === 0 ? (
+                    <Text class="text-xs text-muted-foreground">No archived tasks on the Mac.</Text>
+                  ) : null}
+                </View>
+              ) : null}
               {phoneSidebarSections().map((group) => (
                 <View class="gap-1">
                   <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">{group.label}</Text>
