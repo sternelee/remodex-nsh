@@ -454,6 +454,9 @@ const phoneRowRename = signal("");
 /** Managed checkouts for the open task, read from the Mac on demand. */
 const phoneWorktrees = signal<WorktreeRow[]>([]);
 const phoneWorktreeBranch = signal("");
+/** The new-task card in the phone sidebar, and the folder it will start in. */
+const phoneNewTask = signal(false);
+const phoneNewCwd = signal("");
   // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
   const phoneGoal = signal<PhoneThreadGoal | null>(null);
   const phoneGoalObjective = signal("");
@@ -1202,6 +1205,40 @@ const phoneWorktreeBranch = signal("");
       label: group.label,
       rows: group.threads.map((thread) => byId.get(thread.id) as PhoneTaskRow),
     }));
+  }
+
+  /** The folders the loaded tasks already live in, newest row first. */
+  function phoneProjectFolders(): string[] {
+    const seen: string[] = [];
+    for (const thread of phoneThreads()) {
+      const cwd = (thread.cwd ?? "").trim();
+      if (cwd && !seen.includes(cwd)) seen.push(cwd);
+    }
+    return seen;
+  }
+
+  /** Starts a new Codex task on the Mac and opens it here. */
+  async function startPhoneTask(): Promise<void> {
+    const active = phone();
+    if (!active) return;
+    const cwd = phoneNewCwd().trim();
+    busy.set(true);
+    try {
+      const created = await active.startThread(cwd ? { cwd } : undefined);
+      if (!created.threadId) {
+        phoneNotice.set("The Mac did not report the new task.");
+        return;
+      }
+      phoneNewTask.set(false);
+      phoneNewCwd.set("");
+      await refreshPhoneThreads(true);
+      await openPhoneThread({ id: created.threadId, title: created.title });
+      phoneNotice.set(`Started ${created.title ?? created.threadId}.`);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
   }
 
   /** Copies a task's session id, the handle the Mac's logs and threads use. */
@@ -3603,7 +3640,36 @@ const phoneWorktreeBranch = signal("");
                   disabled={busy()}
                   active={phoneArchived()}
                 />
+                <ActionButton
+                  label="New task"
+                  onPress={() => phoneNewTask.set(!phoneNewTask())}
+                  disabled={busy()}
+                  active={phoneNewTask()}
+                />
               </View>
+              {phoneNewTask() ? (
+                <View class="gap-1 rounded-(--radius) border border-border bg-card p-3">
+                  <Text class="text-[11px] text-muted-foreground">
+                    Starts a Codex task on the Mac in the folder you choose.
+                  </Text>
+                  {phoneProjectFolders().length ? (
+                    <Select
+                      items={phoneProjectFolders().map((folder) => ({ value: folder, title: folder }))}
+                      value={phoneNewCwd().trim() || null}
+                      placeholder="folder"
+                      onChange={(event: { value: string | null }) => phoneNewCwd.set(event.value ?? "")}
+                    />
+                  ) : null}
+                  <Editor
+                    value={phoneNewCwd()}
+                    language="plaintext"
+                    lineNumbers={false}
+                    placeholder="/Users/you/project"
+                    onChange={(event: { value: string }) => phoneNewCwd.set(event.value)}
+                  />
+                  <ActionButton label="Start task" onPress={() => void startPhoneTask()} disabled={busy()} />
+                </View>
+              ) : null}
               {phoneArchived() ? (
                 <View class="gap-1">
                   <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">Archived</Text>

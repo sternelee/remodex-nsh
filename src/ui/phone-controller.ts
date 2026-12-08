@@ -276,6 +276,14 @@ export interface PhoneUiController {
   renameThread(threadId: string, name: string): Promise<string>;
   /** `thread/fork`; returns the new task's id and title when the Mac reports it. */
   forkThread(threadId: string): Promise<{ threadId: string | null; title: string | null }>;
+  /**
+   * `thread/start`: a new task on the Mac in `cwd`. A brand-new chat takes the
+   * runtime's own defaults, so no model is sent unless one is named.
+   */
+  startThread(options?: {
+    cwd?: string;
+    model?: string;
+  }): Promise<{ threadId: string | null; title: string | null }>;
   /** The tasks the user pinned, in pin order; the sidebar keeps them together. */
   pinnedThreadIds(): string[];
   /** Pins or unpins a task and remembers the list on this phone. */
@@ -1957,6 +1965,21 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
         threadId:
           firstString(record, ["forkedThreadId", "threadId"]) || firstString(forked, ["id"]) || null,
         title: firstString(record, ["title", "name"]) || firstString(forked, ["title", "name"]) || null,
+      };
+    },
+    startThread: async (options = {}) => {
+      const current = requireSession("Starting a task");
+      const params: Record<string, JsonValue> = {};
+      const cwd = (options.cwd ?? "").trim();
+      if (cwd) params.cwd = cwd;
+      const model = (options.model ?? "").trim();
+      if (model) params.model = model;
+      const value = (await current.rpc.request("thread/start", params as unknown as JsonValue)) as JsonValue;
+      const record = isJsonObject(value) ? value : {};
+      const thread = isJsonObject(record.thread) ? record.thread : {};
+      return {
+        threadId: firstString(thread, ["id"]) || firstString(record, ["threadId", "id"]) || null,
+        title: firstString(thread, ["title", "name"]) || firstString(record, ["title", "name"]) || null,
       };
     },
     searchThreads: (query, threads) => {

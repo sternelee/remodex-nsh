@@ -1181,6 +1181,30 @@ test("opening an image asks for a bounded preview and skips the payload next tim
   bridge.stop();
 });
 
+test("starting a task sends thread/start with the folder and returns the new id", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const pending = controller.startThread({ cwd: "/repo/app" });
+  await waitFor(() => codex.sent.length > 0 && codex.lastRequest().method === "thread/start");
+  const request = codex.lastRequest();
+  expect((request.params as { cwd?: string }).cwd).toBe("/repo/app");
+  // A brand-new chat takes the runtime's defaults, so no model rides along.
+  expect((request.params as { model?: string }).model).toBe(undefined);
+
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: request.id,
+    result: { thread: { id: "thread-new", title: "Fresh task", cwd: "/repo/app" } },
+  });
+  const created = await pending;
+  expect(created.threadId).toBe("thread-new");
+  expect(created.title).toBe("Fresh task");
+
+  controller.stop();
+  bridge.stop();
+});
+
 test("plan mode support is probed once and cached", async () => {
   const { bridge, controller, codex } = await rig();
   expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);

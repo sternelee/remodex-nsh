@@ -331,6 +331,9 @@ export function previewPhoneController(): PhoneUiController {
     archiveThread: async () => undefined,
     renameThread: async (_threadId, name) => name.trim(),
     forkThread: async () => ({ threadId: "preview-thread-fork", title: "Fork of a preview task" }),
+    // The preview has no runtime to start a task in, and saying so is clearer
+    // than inventing a task that cannot be opened.
+    startThread: async () => ({ threadId: null, title: null }),
     pinnedThreadIds: () => ["preview-thread-1"],
     togglePinnedThread: async () => true,
     compactThread: async () => undefined,

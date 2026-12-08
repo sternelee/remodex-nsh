@@ -235,6 +235,24 @@ test("archiving a preview task asks the Mac and clears the open task", async () 
   await app.waitUntil(() => !app.texts().some((text) => text === "Send to Codex"));
 });
 
+test("a new task can be asked for from the task list", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.waitUntil(() => app.texts().some((text) => text === "Refresh tasks"));
+
+  await app.press("New task");
+  await app.waitUntil(() => app.texts().some((text) => text === "Start task"));
+  expect(app.texts().some((text) => text.includes("Starts a Codex task on the Mac"))).toBe(true);
+
+  // The preview has no runtime, so it says so instead of opening a fake task.
+  await app.press("Start task");
+  await app.waitUntil(() => app.texts().some((text) => text.includes("did not report the new task")));
+  expect(app.texts().some((text) => text.includes("did not report the new task"))).toBe(true);
+});
+
 test("renaming without a name asks for one first", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
