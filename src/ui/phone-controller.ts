@@ -28,6 +28,7 @@ import {
 } from "./thread-paging";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
+import { bridgeInfoFrom, type PhoneBridgeInfo } from "./phone-bridge";
 import {
   normalizeAppearance,
   type PhoneAppearance,
@@ -323,6 +324,9 @@ export interface PhoneUiController {
    * Defaults the composer starts from on a task that has no stored settings,
    * the way the iPhone's "Composer Defaults" settings are applied.
    */
+  composerDefaults(): PhoneComposerDefaults;
+  /** Version, host and transport of the Mac this phone is paired with. */
+  bridgeInfo(): Promise<PhoneBridgeInfo>;
   /** Text size and message-row tint for the timeline. */
   appearance(): PhoneAppearance;
   /** Saves the appearance; the timeline re-renders from it. */
@@ -654,6 +658,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
 
   function accessModeFor(threadId: string): PhoneAccessMode {
     return accessModeByThread.get(threadId) ?? composerDefaults().accessMode;
+  }
+
+  async function bridgeInfo(): Promise<PhoneBridgeInfo> {
+    const current = requireSession("Reading the bridge version");
+    return bridgeInfoFrom((await current.accountStatus()) as unknown);
   }
 
   function appearance(): PhoneAppearance {
@@ -1838,6 +1847,7 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     notificationFeed: () => [...feed],
     openThreadModel: (threadId) => models.get(threadId) ?? null,
     turnOptions: (threadId) => turnOptionsFor(threadId),
+    bridgeInfo,
     appearance,
     setAppearance,
     alertsEnabled,

@@ -137,6 +137,13 @@ export function previewPhoneController(): PhoneUiController {
       snapshot = { ...snapshot, state: "idle" };
     },
     ready: async () => undefined,
+    bridgeInfo: async () => ({
+      bridgeVersion: null,
+      latestVersion: null,
+      hostPlatform: null,
+      transportMode: null,
+      updateAvailable: false,
+    }),
     appearance: () => ({ textScale: "default", bubble: "muted" }),
     setAppearance: async (patch: Partial<PhoneAppearance>) => ({
       textScale: patch.textScale ?? "default",

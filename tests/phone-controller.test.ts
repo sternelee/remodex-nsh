@@ -57,7 +57,16 @@ async function rig(
     identity: mac.identity,
     connector: relay.connector,
     codex: codex.io,
-    account: { readStatus: async () => ({ status: "authenticated", email: "dev@example.com" }) },
+    account: {
+      readStatus: async () => ({
+        status: "authenticated",
+        email: "dev@example.com",
+        bridgeVersion: "2.4.0",
+        bridgeLatestVersion: "2.5.0",
+        hostPlatform: "darwin",
+        codexTransportMode: "endpoint",
+      }),
+    },
     commitThreadSettings: options.commitThreadSettings as never,
     extraHandlers: options.extraHandlers,
   });
@@ -158,6 +167,18 @@ test("a second Mac joins the list and the phone can switch back and forget one",
   controller.stop();
   first.stop();
   second.stop();
+});
+
+test("the bridge card reads the Mac's own version report", async () => {
+  const { bridge, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+  const info = await controller.bridgeInfo();
+  expect(info.bridgeVersion).toBe("2.4.0");
+  expect(info.latestVersion).toBe("2.5.0");
+  expect(info.updateAvailable).toBe(true);
+  expect(info.hostPlatform).toBe("darwin");
+  controller.stop();
+  bridge.stop();
 });
 
 test("the appearance preference is stored and repaired on the way in", async () => {

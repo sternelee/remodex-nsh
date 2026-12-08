@@ -119,6 +119,10 @@ test("the account screen carries the composer defaults", async () => {
   expect(texts).toContain("runtime default");
   expect(texts).toContain("Save model and effort");
   expect(texts).toContain("Use fast speed");
+  // The bridge card reports what the Mac runs and offers its own update path.
+  expect(texts).toContain("Bridge");
+  expect(texts).toContain("Update bridge");
+  expect(texts).toContain("Host");
   // Appearance offers the two things nsh can actually change.
   expect(texts).toContain("Appearance");
   expect(texts).toContain("Default text, neutral rows");

@@ -17,7 +17,7 @@ import {
 import { Button, DiffView, Editor, Select, TextView, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
-import type { JsonValue } from "./src/core/json";
+import { isJsonObject, type JsonValue } from "./src/core/json";
 import {
   alertToClose,
   badgeAfterFinish,
@@ -25,6 +25,12 @@ import {
   failureMessageOf,
 } from "./src/ui/phone-alerts";
 
+import {
+  bridgeInfoFrom,
+  bridgeInfoRows,
+  bridgeUpdateHint,
+  type PhoneBridgeInfo,
+} from "./src/ui/phone-bridge";
 import {
   BUBBLE_TONE_OPTIONS,
   TEXT_SCALE_OPTIONS,
@@ -801,6 +807,9 @@ function App() {
     refreshPhoneDefaults();
   }
 
+  /** What the Mac reports about its own bridge build. */
+  const phoneBridge = signal<PhoneBridgeInfo | null>(null);
+
   /** Text size and row tint for the timeline. */
   const phoneAppearance = signal<PhoneAppearance>(defaultPhoneAppearance());
 
@@ -834,6 +843,21 @@ function App() {
       const next = await active.setComposerDefaults(patch);
       phoneComposerDefaults.set(next);
       phoneNotice.set("Saved the defaults new tasks start from.");
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /**
+   * Asks the Mac to update itself. The bridge answers with either a restart or
+   * the command to run, and both are worth showing verbatim.
+   */
+  async function updatePhoneBridge(): Promise<void> {
+    try {
+      const reply = await runPhoneMethod("desktop/bridge/updateAndRestart", {});
+      const reason =
+        isJsonObject(reply) && typeof reply.reason === "string" ? reply.reason : "No update was applied.";
+      phoneNotice.set(reason);
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     }
@@ -920,6 +944,11 @@ function App() {
       phoneAccountRows.set(rows.map((row) => ({ label: row.label, value: row.value, mono: false, tone: "neutral" as const })));
     } catch {
       phoneAccountRows.set(accountRows(null).map((row) => ({ ...row, mono: false, tone: "neutral" as const })));
+    }
+    try {
+      phoneBridge.set(await active.bridgeInfo());
+    } catch {
+      phoneBridge.set(null);
     }
     // The sign-in link outlives a reconnect, so the panel re-reads it here too.
     syncPhoneLogin();
@@ -3671,6 +3700,19 @@ function App() {
 
           {card("Usage limits", "Rate-limit windows reported by the Mac's Codex.", (
             <DetailList rows={phoneUsageRows()} />
+          ))}
+
+          {card("Bridge", bridgeUpdateHint(phoneBridge() ?? bridgeInfoFrom(null)), (
+            <View class="gap-2">
+              <DetailList
+                rows={bridgeInfoRows(phoneBridge() ?? bridgeInfoFrom(null)).map((row) => ({
+                  ...row,
+                  mono: false,
+                  tone: "neutral" as const,
+                }))}
+              />
+              <ActionButton label="Update bridge" onPress={() => void updatePhoneBridge()} disabled={busy()} />
+            </View>
           ))}
 
           {card("Appearance", "The app's fonts are not available here; size and tint are.", (
