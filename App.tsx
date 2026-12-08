@@ -533,6 +533,8 @@ const phoneNewFolder = signal("");
   const phoneFeed = signal<Array<{ method: string; summary: string }>>([]);
   /** Follow-ups the bridge is holding until the running turn settles. */
   const phoneQueued = signal<string[]>([]);
+  /** The folder the Tools screen's Git card runs in; empty means the open task's. */
+  const phoneGitFolder = signal("");
   /** Which file's diff is open, as `${rowId}::${path}`; empty means all closed. */
   const phoneDiffOpen = signal<string>("");
   const phonePending = signal<Array<{ id: string; method: string; params: JsonValue }>>([]);
@@ -1584,13 +1586,33 @@ const phoneNewFolder = signal("");
     }
   }
 
+  /** The folder a Tools-screen Git call runs in: the typed one, else the open task's. */
+  function phoneGitTarget(): string {
+    return phoneGitFolder().trim() || phoneGitCwd();
+  }
+
+  /** Runs one `git/*` method in the chosen folder, with the folder actually sent. */
+  async function runPhoneGit(method: string): Promise<void> {
+    const cwd = phoneGitTarget();
+    if (!cwd) {
+      pushPhoneToolLine("Open a task or type a folder on the Mac first.");
+      return;
+    }
+    await runPhoneMethod(method, { cwd });
+  }
+
   async function commitFromPhone(): Promise<void> {
     const message = phoneCommitMessage().trim();
     if (!message) {
       pushPhoneToolLine("Type a commit message first.");
       return;
     }
-    await runPhoneMethod("git/commit", { message });
+    const cwd = phoneGitTarget();
+    if (!cwd) {
+      pushPhoneToolLine("Open a task or type a folder on the Mac first.");
+      return;
+    }
+    await runPhoneMethod("git/commit", { cwd, message });
   }
 
   /** The repo the open task lives in: the Mac's repo root once known, else its cwd. */
@@ -3742,15 +3764,27 @@ const phoneNewFolder = signal("");
       <View class="gap-3">
         {card("Git from this phone", "Status, diff, branches, commit and push run on the Mac.", (
           <View class="gap-2">
+            <Editor
+              value={phoneGitFolder()}
+              language="plaintext"
+              lineNumbers={false}
+              placeholder="Folder on the Mac (defaults to the open task's checkout)"
+              onChange={(event: { value: string }) => phoneGitFolder.set(event.value)}
+            />
             <View class="flex-row gap-2">
-              <ActionButton label="Status" onPress={() => void runPhoneMethod("git/status", {})} disabled={busy()} />
-              <ActionButton label="Diff" onPress={() => void runPhoneMethod("git/diff", {})} disabled={busy()} />
-              <ActionButton label="Branches" onPress={() => void runPhoneMethod("git/branches", {})} disabled={busy()} />
+              <ActionButton label="Status" onPress={() => void runPhoneGit("git/status")} disabled={busy()} />
+              <ActionButton label="Diff" onPress={() => void runPhoneGit("git/diff")} disabled={busy()} />
+              <ActionButton label="Branches" onPress={() => void runPhoneGit("git/branches")} disabled={busy()} />
             </View>
             <View class="flex-row gap-2">
-              <ActionButton label="Log" onPress={() => void runPhoneMethod("git/log", {})} disabled={busy()} />
-              <ActionButton label="Pull" onPress={() => void runPhoneMethod("git/pull", {})} disabled={busy()} />
-              <ActionButton label="Push" onPress={() => void runPhoneMethod("git/push", {})} disabled={busy()} />
+              <ActionButton label="Log" onPress={() => void runPhoneGit("git/log")} disabled={busy()} />
+              <ActionButton label="Pull" onPress={() => void runPhoneGit("git/pull")} disabled={busy()} />
+              <ActionButton label="Push" onPress={() => void runPhoneGit("git/push")} disabled={busy()} />
+            </View>
+            <View class="flex-row gap-2">
+              <ActionButton label="Stash" onPress={() => void runPhoneGit("git/stash")} disabled={busy()} />
+              <ActionButton label="Pop stash" onPress={() => void runPhoneGit("git/stashPop")} disabled={busy()} />
+              <ActionButton label="Remote" onPress={() => void runPhoneGit("git/remoteUrl")} disabled={busy()} />
             </View>
             {phoneGitDiff() ? <DiffView patch={phoneGitDiff()} /> : null}
             <Editor
