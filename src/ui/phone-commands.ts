@@ -22,15 +22,20 @@ export interface SlashCommand {
   prompt?: string;
   /** For `notice`: what the user should do on this screen instead. */
   hint?: string;
+  /** Other spellings that should find this command in the panel. */
+  aliases?: string[];
 }
 
 export const SLASH_COMMANDS: SlashCommand[] = [
   {
-    token: "code-review",
+    token: "review",
+    // The original app spells it `/review`; the longer name stays reachable so a
+    // habit formed here does not dead-end.
+    aliases: ["code-review"],
     title: "Code Review",
     subtitle: "Run the reviewer on your local changes",
-    kind: "prompt",
-    prompt: "Run a code review on the local changes in this task and report what you find.",
+    kind: "action",
+    method: "review/start",
   },
   {
     token: "compact",
@@ -92,7 +97,10 @@ export function slashCommandChoices(query: string, limit = 4): SlashCommand[] {
   const needle = query.trim().toLowerCase();
   const matches = needle
     ? SLASH_COMMANDS.filter(
-        (command) => command.token.startsWith(needle) || command.title.toLowerCase().startsWith(needle)
+        (command) =>
+          command.token.startsWith(needle) ||
+          command.title.toLowerCase().startsWith(needle) ||
+          (command.aliases ?? []).some((alias) => alias.startsWith(needle)),
       )
     : SLASH_COMMANDS;
   return matches.slice(0, Math.max(1, limit));

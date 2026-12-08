@@ -62,6 +62,7 @@ import {
   type SlashCommand,
 } from "./src/ui/phone-commands";
 import { terminalViewLines } from "./src/ui/phone-terminal";
+import { reviewTargetFromBranch, type CodexReviewTarget } from "./src/ui/phone-review";
 import {
   contextUsageBarWidth,
   contextUsageDetail,
@@ -492,6 +493,7 @@ const phoneQuickFolders = signal<QuickFolder[]>([]);
 const phoneFolderQuery = signal("");
 const phoneNewFolder = signal("");
   // The persisted goal the Mac owns, mirrored here so the chip survives a refresh.
+  const phoneReviewBranch = signal("");
   const phoneGoal = signal<PhoneThreadGoal | null>(null);
   const phoneGoalObjective = signal("");
   const phoneGoalBudget = signal("");
@@ -2136,6 +2138,10 @@ const phoneNewFolder = signal("");
     }
     busy.set(true);
     try {
+      if (command.method === "review/start") {
+        await startPhoneReview({ type: "uncommittedChanges" });
+        return;
+      }
       if (command.method === "thread/compact/start") {
         await active.compactThread(threadId);
         phoneNotice.set("Compacting older context…");
@@ -2631,6 +2637,37 @@ const phoneNewFolder = signal("");
           ? `Forked into ${forked.title ?? forked.threadId}.`
           : "The Mac did not report the forked task."
       );
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /**
+   * Starts the reviewer in this task. The runtime's own row is the prompt, so the
+   * notice quotes it back instead of inventing a summary of a review that has
+   * only just been queued.
+   */
+  async function startPhoneReview(target: CodexReviewTarget): Promise<void> {
+    const active = phone();
+    const threadId = phoneSelected()?.id;
+    if (!active || !threadId) return;
+    busy.set(true);
+    try {
+      const text = await active.startReview(threadId, target);
+      phoneNotice.set(`Started a review: ${text}.`);
+      await refreshPhoneFeed();
+      const model = await active.threadModel(threadId);
+      const open = phoneSelected();
+      if (open && open.id === threadId) {
+        phoneSelected.set({
+          ...open,
+          rows: phoneMessageRows(model.messages()),
+          plan: phonePlanRows(model),
+          status: phoneStatusLine(model),
+        });
+      }
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -4397,6 +4434,37 @@ const phoneNewFolder = signal("");
                       disabled={busy() || !selected.revertDiff.trim()}
                     />
                   </View>
+                  {card("Review", "The reviewer runs inline, so its findings land in this task.", (
+                    <View class="gap-2">
+                      <View class="flex-row flex-wrap gap-2">
+                        <ActionButton
+                          label="Review current changes"
+                          onPress={() => void startPhoneReview({ type: "uncommittedChanges" })}
+                          disabled={busy()}
+                        />
+                      </View>
+                      <Input
+                        value={phoneReviewBranch()}
+                        placeholder="Base branch (optional)"
+                        returnKeyType="done"
+                        onChange={(event: { value: string }) => phoneReviewBranch.set(event.value)}
+                      />
+                      <View class="flex-row flex-wrap gap-2">
+                        <ActionButton
+                          label="Review against branch"
+                          onPress={() => {
+                            const target = reviewTargetFromBranch(phoneReviewBranch());
+                            if (!target) {
+                              phoneNotice.set("Choose a base branch before starting this review.");
+                              return;
+                            }
+                            void startPhoneReview(target);
+                          }}
+                          disabled={busy()}
+                        />
+                      </View>
+                    </View>
+                  ))}
                   {card("Goal", phoneGoal() ? goalChip(phoneGoal()!) : "No goal — set one to keep Codex working on it.", (
                     <View class="gap-2">
                       <Text class="text-[11px] text-muted-foreground">

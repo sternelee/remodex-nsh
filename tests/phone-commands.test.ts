@@ -22,17 +22,27 @@ test("ordinary text is not a command", () => {
   expect(slashCommandQuery("ships 20/30 units")).toBe(null);
 });
 
-test("a query narrows by token or by title", () => {
-  expect(slashCommandChoices("co", 9).map((command) => command.token)).toEqual(["code-review", "compact"]);
+test("a query narrows by token, by title, or by an older spelling", () => {
+  expect(slashCommandChoices("rev", 9).map((command) => command.token)).toEqual(["review"]);
+  // The old `/code-review` spelling still finds the command it grew out of.
+  expect(slashCommandChoices("code", 9).map((command) => command.token)).toEqual(["review"]);
+  expect(slashCommandChoices("co", 9).map((command) => command.token)).toEqual(["review", "compact"]);
   expect(slashCommandChoices("fork", 9).map((command) => command.token)).toEqual(["fork"]);
   expect(slashCommandChoices("", 3).length).toBe(3);
   expect(slashCommandChoices("nope").length).toBe(0);
 });
 
 test("choosing a prompt keeps the surrounding text and drops the token", () => {
-  const review = SLASH_COMMANDS.find((command) => command.token === "code-review")!;
-  expect(draftAfterCommand("/code-review", review)).toBe(review.prompt);
-  expect(draftAfterCommand("please /code-review", review)).toBe(`please ${review.prompt}`);
+  const subagents = SLASH_COMMANDS.find((command) => command.token === "subagents")!;
+  expect(draftAfterCommand("/subagents", subagents)).toBe(subagents.prompt);
+  expect(draftAfterCommand("please /subagents", subagents)).toBe(`please ${subagents.prompt}`);
+});
+
+test("a review is an action the runtime starts, like the original", () => {
+  const review = SLASH_COMMANDS.find((command) => command.token === "review")!;
+  expect(review.kind).toBe("action");
+  expect(review.method).toBe("review/start");
+  expect(review.aliases).toEqual(["code-review"]);
 });
 
 test("choosing an action clears the token without hiding the user's text", () => {

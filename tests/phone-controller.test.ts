@@ -1277,6 +1277,36 @@ test("context usage from the runtime is remembered per task", async () => {
   bridge.stop();
 });
 
+test("a review is started inline with the target the runtime expects", async () => {
+  const { bridge, codex, controller } = await rig();
+  await controller.connect(bridge.pairingPayloadText());
+
+  const started = controller.startReview("thread_review", { type: "uncommittedChanges" });
+  await waitFor(() => codex.sent.length > 0 && codex.lastRequest().method === "review/start");
+  const request = codex.lastRequest();
+  expect(request.params).toEqual({
+    threadId: "thread_review",
+    delivery: "inline",
+    target: { type: "uncommittedChanges" },
+  });
+  codex.deliver({ jsonrpc: "2.0", id: request.id, result: { turnId: "turn_review" } });
+  expect(await started).toBe("Review current changes");
+
+  // A base branch travels as its own target shape, trimmed.
+  const againstBranch = controller.startReview("thread_review", { type: "baseBranch", branch: " main " });
+  await waitFor(() => codex.sent.length > 1);
+  const second = codex.lastRequest();
+  expect(second.params).toEqual({
+    threadId: "thread_review",
+    delivery: "inline",
+    target: { type: "baseBranch", branch: "main" },
+  });
+  codex.deliver({ jsonrpc: "2.0", id: second.id, result: {} });
+  expect(await againstBranch).toBe("Review against base branch main");
+  controller.stop();
+  bridge.stop();
+});
+
 test("reading context usage asks the runtime and keeps the cache when it cannot answer", async () => {
   const { bridge, codex, controller } = await rig();
   await controller.connect(bridge.pairingPayloadText());

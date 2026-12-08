@@ -15,6 +15,7 @@ import type { PhoneAppearance } from "./phone-appearance";
 import type { PhoneUiController, PhoneUiSnapshot } from "./phone-controller";
 import type { FolderListing } from "./phone-projects";
 import type { ContextUsage } from "./phone-context";
+import { reviewPromptText } from "./phone-review";
 import { createPhoneController, createPhoneProfile, defaultPhoneTurnOptions } from "./phone-controller";
 import { readPairingCode } from "./phone-scan";
 import type { PhoneGoalUpdate } from "./phone-goal";
@@ -400,6 +401,8 @@ export function previewPhoneController(): PhoneUiController {
     togglePinnedThread: async () => true,
     compactThread: async () => undefined,
     // Enough of a window to show what the ring looks like without a Mac.
+    // A preview review has no runtime behind it; the row text is still real.
+    startReview: async (_threadId, target) => reviewPromptText(target),
     contextUsage: () => previewContextUsage,
     refreshContextUsage: async () => previewContextUsage,
     followActivity: async () => undefined,

@@ -31,6 +31,8 @@ import {
 import type { FolderListing, QuickFolder } from "./phone-projects";
 import { createdFolderPath, folderListing, quickFolders } from "./phone-projects";
 import { contextUsageFromNotification, contextUsageFromReply, mergeContextUsage } from "./phone-context";
+import { reviewPromptText, reviewStartParams } from "./phone-review";
+import type { CodexReviewTarget } from "./phone-review";
 import type { ContextUsage } from "./phone-context";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
@@ -313,6 +315,8 @@ export interface PhoneUiController {
   togglePinnedThread(threadId: string): Promise<boolean>;
   /** `thread/compact/start`: the app-server compacts this task's context. */
   compactThread(threadId: string): Promise<void>;
+  /** `review/start`: runs the reviewer inline in this task and returns its row text. */
+  startReview(threadId: string, target: CodexReviewTarget): Promise<string>;
   /**
    * The last known context usage for a task, from `thread/tokenUsage/updated`.
    * The original app rings the composer with it instead of waiting for a read.
@@ -1981,6 +1985,14 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       // The app-server answers once the compaction turn is queued; the running
       // state arrives as `turn/started` like any other turn.
       await current.rpc.request("thread/compact/start", { threadId } as unknown as JsonValue);
+    },
+    startReview: async (threadId: string, target: CodexReviewTarget) => {
+      const current = requireSession("Starting a review");
+      const params = reviewStartParams(threadId, target);
+      // The runtime answers once the review turn is queued; the turn itself
+      // arrives as `turn/started`, so the reply is not the result to show.
+      await current.rpc.request("review/start", params as unknown as JsonValue);
+      return reviewPromptText(target);
     },
     contextUsage: (threadId: string) => contextUsageByThread.get(String(threadId ?? "").trim()) ?? null,
     refreshContextUsage: async (threadId: string) => {

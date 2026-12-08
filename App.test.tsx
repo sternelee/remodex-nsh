@@ -194,6 +194,24 @@ test("a Mac can be renamed on the phone without renaming the Mac", async () => {
   await app.waitUntil(() => app.texts().some((text) => text === "Studio Mac (preview)"));
 });
 
+test("an open task can start a review of its changes", async () => {
+  const app = await open("./App.tsx");
+  await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));
+
+  await app.press("This iPhone");
+  await app.press("Tasks");
+  await app.press("Fix the flaky handshake test");
+  await app.waitUntil(() => app.texts().some((text) => text === "Review current changes"));
+
+  await app.press("Review current changes");
+  await app.waitUntil(() => app.texts().some((text) => text === "Started a review: Review current changes."));
+  // A branch review needs a branch, and says so instead of sending an empty one.
+  await app.press("Review against branch");
+  await app.waitUntil(() =>
+    app.texts().some((text) => text === "Choose a base branch before starting this review."),
+  );
+});
+
 test("an open task shows how full its context window is", async () => {
   const app = await open("./App.tsx");
   await app.waitUntil(() => app.texts().some((text) => text === "This iPhone"));

@@ -119,6 +119,7 @@ Failure paths answer `secureError` with a stable code (`update_required`, `pairi
 | `git/status`, `init`, `diff`, `commit`, `push`, `pull`, `branches`, `checkout`, `createBranch`, `remoteUrl` | `bridge/git.ts`                          | Runs the real `git` binary; failures map to `errorCode`s (`nothing_to_commit`, `pull_conflict`, `checkout_conflict_dirty_tree`, …) and JSON-RPC `-32000`.                                                                            |
 | `workspace/readFile`, `workspace/readImage`                                                                 | `bridge/workspace.ts`                    | 2 MiB text / 8 MiB image caps, path containment, MIME sniffing, `notModified` support.                                                                                                                                               |
 | context window (phone)                                                     | `thread/tokenUsage/updated` pushes it, `thread/contextWindow/read` fills it in | `src/ui/phone-context.ts` |
+| `review/start` (phone)                                                     | `src/ui/phone-review.ts` builds `{threadId, delivery:"inline", target}`; uncommitted changes or a base branch |
 | everything else                                                                                             | Codex app-server                         | Forwarded verbatim with the original request id.                                                                                                                                                                                     |
 
 ## Relay client semantics
@@ -160,7 +161,7 @@ and the access picker walks both the modern sandbox object and the legacy
   capabilities or the Rust socket fail, the UI shows the reason and marks the panels as a preview
   instead of silently pretending to be live.
 
-## Testing strategy (696 nsh tests across 80 files, 43 Rust tests, 2 node harnesses + e2e)
+## Testing strategy (704 nsh tests across 82 files, 43 Rust tests, 2 node harnesses + e2e)
 
 - **Pure core** (encoding, protocol, replay, budgets, git/workspace, router, UI state) is
   dependency-free and table-tested.
