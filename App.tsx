@@ -14,7 +14,7 @@ import {
   platform,
   signal,
 } from "nsh";
-import { Button, DiffView, Editor, Select, Toggle } from "nsh/base";
+import { Button, DiffView, Editor, Select, TextView, Toggle } from "nsh/base";
 import type { JSX } from "nsh/types";
 import { toBase64 } from "./src/core/encoding";
 import type { JsonValue } from "./src/core/json";
@@ -29,6 +29,7 @@ import { PREVIEW_NOTICE, previewController } from "./src/ui/controller";
 import type { BridgeController, BridgeControllerSettings } from "./src/ui/controller";
 import { createLiveController } from "./src/ui/live";
 import { PHONE_PREVIEW_NOTICE, createLivePhoneController, previewPhoneController } from "./src/ui/live-phone";
+import { showsDisclosure, thinkingSectionHeader, type ThinkingSection } from "./src/ui/thinking";
 import {
   guardianRowCanRetry,
   guardianRowDetail,
@@ -334,6 +335,8 @@ function App() {
   const phoneThreads = signal<ThreadSummary[]>([]);
   /** Rows this phone already follows, so follows can be dropped when they scroll off. */
   let previouslyFollowed = new Set<string>();
+  /** True while the Mac holds an older page of this task's turns. */
+  const phoneHasOlder = signal(false);
   const phoneSelected = signal<{
     id: string;
     title: string;
@@ -393,6 +396,9 @@ function App() {
   const phoneUsageRows = signal<DetailRow[]>([]);
   const phoneNotice = signal<string | null>(null);
   const phoneAnswer = signal("");
+  // Which reasoning sections the reader opened, keyed `<rowId>#<sectionId>` so a
+  // re-projected row keeps the sections it already had open.
+  const phoneThinkingOpen = signal<string[]>([]);
   const agentStatus = signal<string | null>(null);
   const toolLines = signal<string[]>([]);
   const gitDiff = signal("");
@@ -1355,8 +1361,35 @@ function App() {
           lastTurnId()
         ),
       });
+      phoneHasOlder.set(active.hasOlderTurns(thread.id));
       // Goals persist on the Mac, so the chip asks instead of guessing.
       await refreshPhoneGoal(thread.id);
+    } catch (error) {
+      phoneNotice.set(error instanceof Error ? error.message : String(error));
+    } finally {
+      busy.set(false);
+    }
+  }
+
+  /** One older page of turns, merged ahead of what is already on screen. */
+  async function loadOlderPhoneTurns(): Promise<void> {
+    const active = phone();
+    const selected = phoneSelected();
+    if (!active || !selected) return;
+    busy.set(true);
+    try {
+      const added = await active.loadOlderTurns(selected.id);
+      const model = active.openThreadModel(selected.id);
+      if (model) {
+        phoneSelected.set({
+          ...selected,
+          rows: phoneMessageRows(model.messages()),
+          plan: phonePlanRows(model),
+          status: phoneStatusLine(model),
+        });
+      }
+      phoneHasOlder.set(active.hasOlderTurns(selected.id));
+      phoneNotice.set(added > 0 ? "Loaded older turns." : "No older turns left on the Mac.");
     } catch (error) {
       phoneNotice.set(error instanceof Error ? error.message : String(error));
     } finally {
@@ -1865,6 +1898,60 @@ function App() {
 
   /** Asks the bridge whether the task's last diff can be undone, then does it. */
   /** The one-shot retry approval the Mac offered for a denied review. */
+  /** The reasoning phases the reader opened, keyed by row id then section id. */
+  function thinkingRowOpen(rowId: string): string[] {
+    return phoneThinkingOpen().filter((key) => key.startsWith(`${rowId}::`));
+  }
+
+  function toggleThinkingSection(rowId: string, section: ThinkingSection): void {
+    const key = `${rowId}::${section.id}`;
+    phoneThinkingOpen.update((keys) =>
+      keys.includes(key) ? keys.filter((entry) => entry !== key) : [...keys, key],
+    );
+  }
+
+  function renderThinkingRow(row: PhoneMessageRow): JSX.Element {
+    const content = row.thinking;
+    if (!content) return <View />;
+    const open = thinkingRowOpen(row.id);
+    if (!showsDisclosure(content)) {
+      // Prose with no phase anchors, or a snapshot that is only a tool trace.
+      if (row.activityPreview) {
+        return <Text class="text-[11px] text-muted-foreground">{row.activityPreview}</Text>;
+      }
+      const body = content.fallbackText;
+      return (
+        <Text class="text-xs text-muted-foreground">
+          {body || (row.streaming ? "Thinking…" : "")}
+        </Text>
+      );
+    }
+    return (
+      <View class="gap-1">
+        {content.sections.map((section) => {
+          const expanded = open.includes(`${row.id}::${section.id}`);
+          return (
+            <View class="gap-0.5">
+              <View
+                role="button"
+                accessibilityLabel={`thinking-toggle-${row.id}-${section.id}`}
+                onPress={() => toggleThinkingSection(row.id, section)}
+                class="flex-row items-center gap-1"
+              >
+                <Text class="text-[11px] text-muted-foreground">
+                  {expanded ? "▾" : "▸"} {thinkingSectionHeader(section)}
+                </Text>
+              </View>
+              {expanded && section.detail ? (
+                <Text class="text-[11px] text-muted-foreground">{section.detail}</Text>
+              ) : null}
+            </View>
+          );
+        })}
+      </View>
+    );
+  }
+
   async function approvePhoneRetry(reviewId: string): Promise<void> {
     const active = phone();
     const selected = phoneSelected();
@@ -2786,12 +2873,35 @@ function App() {
                       ) : null}
                     </View>
                   ) : null}
+                  {phoneHasOlder() ? (
+                    <ActionButton
+                      label="Load earlier turns"
+                      onPress={() => void loadOlderPhoneTurns()}
+                      disabled={busy()}
+                    />
+                  ) : null}
                   {selected.rows.map((row) => (
                     <View class="gap-0.5 rounded-(--radius) bg-muted p-2">
                       <Text class="text-[10px] uppercase tracking-wide text-muted-foreground">
                         {row.streaming ? `${row.label} …` : row.label}
                       </Text>
-                      {row.text ? <Text class="text-xs text-foreground">{row.text}</Text> : null}
+                      {row.thinking ? renderThinkingRow(row) : null}
+                      {row.thinking ? null : row.text ? (
+                        row.format === "markdown" ? (
+                          <TextView
+                            markdown={row.text}
+                            options={row.streaming ? { streaming: true } : undefined}
+                            selectable
+                            class="text-xs text-foreground"
+                          />
+                        ) : row.format === "diff" ? (
+                          <DiffView patch={row.text} />
+                        ) : row.format === "code" ? (
+                          <Text class="font-mono text-[11px] text-foreground">{row.text}</Text>
+                        ) : (
+                          <Text class="text-xs text-foreground">{row.text}</Text>
+                        )
+                      ) : null}
                       {row.detail ? (
                         <Text class={row.failed ? "text-[10px] text-destructive" : "text-[10px] text-muted-foreground"}>
                           {row.detail}

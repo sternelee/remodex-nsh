@@ -10,6 +10,15 @@ import type { RelayConnector } from "../relay/client";
 import type { HttpPost } from "../relay/trusted-session";
 import { generateDeviceIdentity, importIdentity, type IdentityWithKey } from "../secure/keys";
 import { parsePairingPayload, type PairingPayload } from "../secure/protocol";
+import {
+  chronologicalTurns,
+  decodeTurnsPage,
+  OLDER_TURN_PAGE_SIZE,
+  threadMetadataFromRead,
+  TURN_PAGE_SIZE,
+  turnPaginationUnsupported,
+  turnsListParams,
+} from "./thread-paging";
 import { createThreadModel, type ThreadModel } from "../client/thread-model";
 import { randomId } from "../core/encoding";
 import { createActivityMirror, type PhoneActivityEntry } from "./phone-activity";
@@ -192,6 +201,10 @@ export interface PhoneUiController {
   openThread(threadId: string): Promise<ThreadMessageLine[]>;
   /** Structured view of one thread: kinds, plan steps, streaming, prompts. */
   threadModel(threadId: string): Promise<ThreadModel>;
+  /** True while the Mac has an older page of this task's turns behind a cursor. */
+  hasOlderTurns(threadId: string): boolean;
+  /** Fetches one older page and returns how many rows it added. */
+  loadOlderTurns(threadId: string): Promise<number>;
   /** Steering message for the running turn. */
   steerTurn(threadId: string, text: string, turnId?: string): Promise<void>;
   /** Model / effort / approval changes for one thread. */
@@ -492,6 +505,11 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
   let piCatalog: PiModelOption[] = [];
   /** `null` until `collaborationMode/list` has answered once. */
   let planSupport: boolean | null = null;
+  // Older turns are paged newest-first; the cursor per task lives only as long
+  // as this connection, because the runtime issues it per read.
+  const turnCursors = new Map<string, string>();
+  /** `null` until `thread/turns/list` has answered (or been refused) once. */
+  let turnPaginationSupport: boolean | null = null;
   const accountAlerts: string[] = [];
   // The ChatGPT sign-in this phone is driving: the login Codex started and the
   // browser call-back once it comes back. Both settle together.
@@ -1002,6 +1020,63 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     return session;
   }
 
+  /**
+   * Loads the newest turns through `thread/turns/list`, then falls back to the
+   * single `thread/read` for runtimes that cannot page. Returns the metadata
+   * reply on success, or null when the caller should do the legacy read.
+   */
+  async function hydrateThreadHistory(
+    current: PhoneSession,
+    threadId: string,
+    model: ThreadModel
+  ): Promise<JsonValue | null> {
+    if (turnPaginationSupport === false) return null;
+    try {
+      const page = decodeTurnsPage(
+        await current.rpc.request("thread/turns/list", turnsListParams(threadId, { limit: TURN_PAGE_SIZE }))
+      );
+      turnPaginationSupport = true;
+      // The turn page carries no task row, so ask for metadata without turns;
+      // a runtime that ignores `includeTurns` simply answers with everything.
+      let read: JsonValue = null;
+      let metadata: Record<string, unknown> = { id: threadId };
+      try {
+        read = (await current.rpc.request("thread/read", {
+          threadId,
+          includeTurns: false,
+        } as unknown as JsonValue)) as JsonValue;
+        const row = threadMetadataFromRead(read);
+        if (row) metadata = { ...row, id: threadId };
+      } catch {
+        // The turn page alone still renders; metadata arrives with the list.
+      }
+      model.applyThreadRead({ thread: { ...metadata, turns: chronologicalTurns(page.turns) } } as JsonValue);
+      if (page.nextCursor) turnCursors.set(threadId, page.nextCursor);
+      else turnCursors.delete(threadId);
+      return read;
+    } catch (error) {
+      if (turnPaginationUnsupported(error)) {
+        turnPaginationSupport = false;
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  /** One older page, merged ahead of everything already on screen. */
+  async function fetchOlderTurns(threadId: string): Promise<number> {
+    const cursor = turnCursors.get(threadId);
+    if (!cursor) return 0;
+    const current = requireSession("Loading earlier turns");
+    const page = decodeTurnsPage(
+      await current.rpc.request("thread/turns/list", turnsListParams(threadId, { limit: OLDER_TURN_PAGE_SIZE, cursor }))
+    );
+    const added = getModel(threadId).prependHistoryTurns(chronologicalTurns(page.turns));
+    if (page.nextCursor) turnCursors.set(threadId, page.nextCursor);
+    else turnCursors.delete(threadId);
+    return added;
+  }
+
   /** Records what a scan reported; the pairing screen reads it, `lastError` does not. */
   function publishScanNotice(notice: string | null): void {
     snapshot = { ...snapshot, scanNotice: notice };
@@ -1282,7 +1357,8 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
       }
       return [...opencodeCatalog];
     },
-    startOpencodeThread: async (input) => {      const current = requireSession("Starting an OpenCode task");
+    startOpencodeThread: async (input) => {
+      const current = requireSession("Starting an OpenCode task");
       const modelId = input.modelId.trim();
       if (!modelId) throw new Error("Choose an OpenCode model first.");
       const params = opencodeThreadStartParams({
@@ -1388,15 +1464,19 @@ export function createPhoneController(config: PhoneUiControllerOptions): PhoneUi
     },
     threadModel: async (threadId) => {
       const current = requireSession("Opening the task");
-      const value = (await current.readThread(threadId)) as JsonValue;
       const model = getModel(threadId);
-      model.applyThreadRead(value);
+      const paged = await hydrateThreadHistory(current, threadId, model);
+      // Older runtimes keep one read for metadata and history together.
+      const value = paged ? paged : ((await current.readThread(threadId)) as JsonValue);
+      if (paged === null) model.applyThreadRead(value);
       // The row carries what the Mac will actually use on the next turn, so the
       // composer opens on those values instead of the previous switch state.
       const stored = threadRuntimeSettings(value);
       if (stored) applyRuntimeSettings(threadId, stored);
       return model;
     },
+    hasOlderTurns: (threadId) => turnCursors.has(threadId),
+    loadOlderTurns: (threadId) => fetchOlderTurns(threadId),
     steerTurn: async (threadId, text, turnId) => {
       const current = requireSession("Sending guidance");
       if (!requireLive()) throw new Error("The secure channel is not ready yet.");

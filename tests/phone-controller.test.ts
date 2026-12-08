@@ -203,6 +203,13 @@ test("the composer opens on the settings the Mac stored for that task", async ()
 
   const read = controller.threadModel("thread_a");
   await waitFor(() => codex.sent.length > 0);
+  // The runtime pages turns first; this one refuses, so the read is the fallback.
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    error: { code: -32601, message: "Method not found" },
+  });
+  await waitFor(() => codex.lastRequest().method === "thread/read");
   const readRequest = codex.lastRequest();
   expect(readRequest.method).toBe("thread/read");
   codex.deliver({
@@ -337,10 +344,15 @@ test("following a task subscribes once and mirrors the pushed activity", async (
     },
   });
   await waitFor(() => codex.lastRequest().method === "remodex/activity/subscribe");
-  expect(controller.activity("thread_a")?.runtime).toBe("active");
+  // Answering the resubscribe keeps the test free of a 20s request timeout.
+  const resubscribe = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: resubscribe.id, result: { subscribed: true, threadId: "thread_a" } });
+  await waitFor(() => controller.activity("thread_a")?.runtime === "active");
 
   const unfollow = controller.unfollowActivity("thread_a");
   await waitFor(() => codex.lastRequest().method === "remodex/activity/unsubscribe");
+  const unsubscribe = codex.lastRequest();
+  codex.deliver({ jsonrpc: "2.0", id: unsubscribe.id, result: { unsubscribed: true, threadId: "thread_a" } });
   await unfollow;
   expect(controller.activity("thread_a")).toBe(null);
 
@@ -1430,6 +1442,103 @@ test("a scanned code fills the pairing field, and a refused camera says why", as
   expect(controller.snapshot().scanNotice).toBe(null);
   expect(controller.snapshot().lastError).toBe(null);
 
+  controller.stop();
+  bridge.stop();
+});
+
+test("opening a task pages its turns and merges one older page on demand", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const opening = controller.threadModel("th_long");
+  await waitFor(() => codex.sent.length > 0);
+  const pageRequest = codex.lastRequest();
+  expect(pageRequest.method).toBe("thread/turns/list");
+  expect((pageRequest.params as Record<string, unknown>).limit).toBe(5);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: pageRequest.id,
+    result: {
+      data: [{ id: "turn-2", items: [{ id: "i-2", type: "agentMessage", text: "newest answer" }] }],
+      nextCursor: "cursor-1",
+    },
+  });
+
+  await waitFor(() => codex.lastRequest().method === "thread/read");
+  const readRequest = codex.lastRequest();
+  expect((readRequest.params as Record<string, unknown>).includeTurns).toBe(false);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: readRequest.id,
+    result: { thread: { id: "th_long", title: "Long task", cwd: "/repo" } },
+  });
+
+  const model = await opening;
+  expect(model.messages().map((message) => message.text)).toEqual(["newest answer"]);
+  expect(controller.hasOlderTurns("th_long")).toBe(true);
+
+  const older = controller.loadOlderTurns("th_long");
+  await waitFor(() => codex.lastRequest().method === "thread/turns/list");
+  const olderRequest = codex.lastRequest();
+  expect((olderRequest.params as Record<string, unknown>).cursor).toBe("cursor-1");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: olderRequest.id,
+    result: { data: [{ id: "turn-1", items: [{ id: "i-1", type: "userMessage", role: "user", text: "first ask" }] }] },
+  });
+
+  expect(await older).toBe(1);
+  expect(model.messages().map((message) => message.text)).toEqual(["first ask", "newest answer"]);
+  expect(controller.hasOlderTurns("th_long")).toBe(false);
+  controller.stop();
+  bridge.stop();
+});
+
+test("a runtime without turn paging falls back to one thread/read", async () => {
+  const { bridge, controller, codex } = await rig();
+  expect((await controller.connect(bridge.pairingPayloadText())).ok).toBe(true);
+
+  const opening = controller.threadModel("th_legacy");
+  await waitFor(() => codex.sent.length > 0);
+  const pageRequest = codex.lastRequest();
+  expect(pageRequest.method).toBe("thread/turns/list");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: pageRequest.id,
+    error: { code: -32601, message: "Method not found" },
+  });
+
+  await waitFor(() => codex.lastRequest().method === "thread/read");
+  const readRequest = codex.lastRequest();
+  // The fallback asks for the turns in the read itself.
+  expect((readRequest.params as Record<string, unknown>).includeTurns).not.toBe(false);
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: readRequest.id,
+    result: {
+      thread: {
+        id: "th_legacy",
+        title: "Old runtime",
+        turns: [{ id: "turn-1", items: [{ id: "i-1", type: "agentMessage", text: "one read" }] }],
+      },
+    },
+  });
+
+  const model = await opening;
+  expect(model.messages().map((message) => message.text)).toEqual(["one read"]);
+  expect(controller.hasOlderTurns("th_legacy")).toBe(false);
+
+  // Once refused, the next open skips the probe entirely.
+  const before = codex.sent.length;
+  const reopened = controller.threadModel("th_legacy_2");
+  await waitFor(() => codex.sent.length > before);
+  expect(codex.lastRequest().method).toBe("thread/read");
+  codex.deliver({
+    jsonrpc: "2.0",
+    id: codex.lastRequest().id,
+    result: { thread: { id: "th_legacy_2", turns: [] } },
+  });
+  await reopened;
   controller.stop();
   bridge.stop();
 });

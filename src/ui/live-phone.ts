@@ -307,6 +307,8 @@ export function previewPhoneController(): PhoneUiController {
     onPendingChange: () => {},
     onNotification: () => () => {},
     openThreadModel: () => null,
+    hasOlderTurns: () => false,
+    loadOlderTurns: async () => 0,
     openThread: async (threadId) => {
       const thread = sample.find((item) => item.id === threadId);
       return [

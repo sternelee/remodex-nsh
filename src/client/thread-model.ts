@@ -262,6 +262,12 @@ export interface ThreadModel {
   usage(): ThreadUsage | null;
   diffs(): ThreadDiff[];
   applyThreadRead(value: JsonValue): void;
+  /**
+   * Adds turns older than everything already known, keeping them first in the
+   * timeline. Paging old history must not reorder the live rows on screen.
+   * Returns how many rows were new.
+   */
+  prependHistoryTurns(turns: JsonValue[]): number;
   applyNotification(method: string, params: JsonObject): boolean;
   applySnapshot(messages: ThreadMessage[], thread: ThreadSummary | null): void;
 }
@@ -417,6 +423,33 @@ export function createThreadModel(threadId: string, now: () => number = () => Da
           if (message) upsert(message);
         }
       }
+    },
+    prependHistoryTurns(turns) {
+      const pending: ThreadMessage[] = [];
+      for (const entry of turns) {
+        const turn = asObject(entry);
+        if (!turn) continue;
+        const turnId = asTrimmedString(turn.id) || null;
+        for (const rawItem of firstNonEmptyArray(turn.items, turn.content)) {
+          const item = asObject(rawItem);
+          if (!item) continue;
+          const message = fromItem(item, turnId);
+          if (!message) continue;
+          if (messages.some((known) => known.id === message.id)) continue;
+          if (pending.some((known) => known.id === message.id)) continue;
+          pending.push(message);
+        }
+      }
+      if (pending.length === 0) return 0;
+      // Older rows take the orders just below the earliest known one, so the
+      // live rows keep their relative order and the counter never rewinds.
+      let first = order;
+      for (const message of messages) first = Math.min(first, message.orderIndex);
+      const base = first - pending.length;
+      pending.forEach((message, index) => {
+        messages.push({ ...message, orderIndex: base + index });
+      });
+      return pending.length;
     },
     applyNotification(method, params): boolean {
       // The runtime emits the review lifecycle as two methods and as one

@@ -266,3 +266,41 @@ test("the review lifecycle methods and the terminal-interaction update land on o
   expect(row?.kind).toBe("commandExecution");
   expect(row?.text).toContain("npm test");
 });
+
+test("older turns are prepended without disturbing the rows already on screen", () => {
+  const model = createThreadModel("t1", () => 100);
+  model.applyThreadRead({
+    thread: { id: "t1", title: "Long task", cwd: "/repo" },
+    turns: [
+      {
+        id: "turn2",
+        items: [
+          { id: "i3", type: "userMessage", role: "user", text: "and now?" },
+          { id: "i4", type: "agentMessage", text: "working on it" },
+        ],
+      },
+    ],
+  } as unknown as never);
+  expect(model.messages().map((message) => message.text)).toEqual(["and now?", "working on it"]);
+
+  const added = model.prependHistoryTurns([
+    {
+      id: "turn1",
+      items: [
+        { id: "i1", type: "userMessage", role: "user", text: "start here" },
+        { id: "i2", type: "agentMessage", text: "done" },
+      ],
+    },
+  ] as unknown as never);
+  expect(added).toBe(2);
+  expect(model.messages().map((message) => message.text)).toEqual([
+    "start here",
+    "done",
+    "and now?",
+    "working on it",
+  ]);
+
+  // Re-paging the same page adds nothing and keeps the order.
+  expect(model.prependHistoryTurns([{ id: "turn1", items: [{ id: "i1", type: "userMessage", text: "start here" }] }] as unknown as never))
+    .toBe(0);
+});

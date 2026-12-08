@@ -3,6 +3,13 @@
 
 import type { ThreadMessage, ThreadModel } from "../client/thread-model";
 import { messagePreview } from "../client/thread-model";
+import { projectTimeline } from "../client/timeline";
+import {
+  compactActivityPreview,
+  normalizedThinkingContent,
+  parseThinkingDisclosure,
+  type ThinkingDisclosure,
+} from "./thinking";
 import type { ThreadSummary } from "./state";
 import {
   guardianStatusIsTerminal,
@@ -23,17 +30,46 @@ const KIND_LABELS: Record<string, string> = {
   subagentAction: "SUBAGENT",
 };
 
+/**
+ * How a row's body should be drawn. The runtime streams Markdown for replies and
+ * plain text for prompts, so the screens pick a renderer per row instead of
+ * guessing from the characters.
+ */
+export type PhoneRowFormat = "markdown" | "plain" | "code" | "diff";
+
 export interface PhoneMessageRow {
   id: string;
   label: string;
   text: string;
   detail: string | null;
+  format: PhoneRowFormat;
   streaming: boolean;
   failed: boolean;
   /** The file this row touched, when opening it from the phone makes sense. */
   path: string | null;
   /** The automatic approval review this row reports, when it is one. */
   review: GuardianReview | null;
+  /** Reasoning split into its phase anchors, when the row is reasoning. */
+  thinking: ThinkingDisclosure | null;
+  /** One-line tool trace a reasoning row can show instead of its body. */
+  activityPreview: string | null;
+}
+
+/** Whether a body already reads as a unified diff. */
+export function looksLikePatch(text: string): boolean {
+  return /^@@ /m.test(text) || /^(\+\+\+|---) /m.test(text);
+}
+
+/**
+ * The renderer for one row, mirroring how the iOS client draws a turn: replies
+ * are Markdown, prompts and reasoning are plain, command and tool output is
+ * monospaced, and edited files show their patch.
+ */
+export function phoneRowFormat(message: ThreadMessage): PhoneRowFormat {
+  if (message.kind === "commandExecution" || message.kind === "toolActivity") return "code";
+  if (message.kind === "fileChange") return looksLikePatch(message.text) ? "diff" : "code";
+  if (message.role === "assistant") return "markdown";
+  return "plain";
 }
 
 /** The sentence a review row shows under its title. */
@@ -74,7 +110,9 @@ export function outputTail(detail: string | null | undefined): string {
 }
 
 export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
-  return messages.map((message) => {
+  // The runtime sends rows in arrival order; the projection is what turns that
+  // into something a reader can follow (prompt, activity, answer, files).
+  return projectTimeline(messages).map((message) => {
     const label =
       message.role === "user" ? "YOU" : (KIND_LABELS[message.kind] ?? message.kind.toUpperCase());
     const details: string[] = [];
@@ -94,10 +132,16 @@ export function phoneMessageRows(messages: ThreadMessage[]): PhoneMessageRow[] {
       label: message.review ? guardianStatusTitle(message.review.status).toUpperCase() : label,
       text: message.text || (details.length ? "" : "…"),
       detail: details.length ? details.join(" · ") : null,
+      format: phoneRowFormat(message),
       streaming: message.isStreaming,
       failed: typeof message.exitCode === "number" && message.exitCode !== 0,
       path: message.filePath?.trim() || null,
       review: message.review ?? null,
+      thinking: message.kind === "thinking" ? parseThinkingDisclosure(message.text) : null,
+      activityPreview:
+        message.kind === "thinking"
+          ? compactActivityPreview(normalizedThinkingContent(message.text))
+          : null,
     };
   });
 }
